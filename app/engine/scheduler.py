@@ -45,13 +45,16 @@ def throttle_level(c):
     return 2 if ratio >= 0.5 else 1 if ratio >= 0.3 else 0
 
 
-def claim(opts, count, skip):
+def claim(opts, count, skip, manual=False):
     with tx() as c:
-        if not opts["engine_enabled"]:
+        if not manual and not opts["engine_enabled"]:
             return []
         today = planner.now().date().isoformat()
         planner.build(c, today, opts)
-        limit = min(count, planner.due(c, today, opts))
+        due = planner.due(c, today, opts)
+        if manual and due <= 0:
+            due = count
+        limit = min(count, due)
         if limit <= 0:
             return []
         clause = " AND p.id NOT IN (" + ",".join("?" * len(skip)) + ")" if skip else ""
@@ -102,7 +105,7 @@ async def batch(opts, manual=False, matched=None):
                     await process(browser, matched, opts)
                     return
                 while todo > 0:
-                    rows = claim(opts, min(todo, opts["max_concurrency"]), skipped)
+                    rows = claim(opts, min(todo, opts["max_concurrency"]), skipped, manual)
                     if not rows:
                         break
                     done = await asyncio.gather(*(process(browser, r, opts) for r in rows))
@@ -151,7 +154,7 @@ def confirm_and_browse(run_id, rank, url):
         if not row:
             return "stale"
         try:
-            url = session.normalize_url(url) and url
+            session.normalize_url(url)
         except ValueError:
             return "invalid-url"
         c.execute("""UPDATE runs SET result='running',result_url=?,found_rank=?,ended_at=NULL
