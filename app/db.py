@@ -33,9 +33,17 @@ def log(level, message, scope=None):
     with get_db() as c:
         c.execute("INSERT INTO events(level, scope, message) VALUES (?,?,?)", (level, scope, message))
 
+def migrate():
+    with get_db() as c:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(keywords)")}
+        if "daily_cap" not in cols:
+            c.execute("ALTER TABLE keywords ADD COLUMN daily_cap INTEGER")
+
+
 def init_db():
     settings.ensure_dirs()
     with get_db() as c: c.executescript(SCHEMA.read_text(encoding="utf-8"))
+    migrate()
     with tx() as c:
         for b, v in DEFAULT_CURVE.items():
             c.execute("INSERT OR IGNORE INTO ctr_curve(bucket, ctr, source) VALUES (?,?,'default')", (b, v))

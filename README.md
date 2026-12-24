@@ -32,7 +32,7 @@ Compose varsayılan olarak yalnızca `127.0.0.1:8080` adresinde dinler. Uzak sun
 
 Bir alan adı üzerinden HTTPS erişimi için ters proxy’yi yerel porta yönlendirin. `.env` içinde `HB_PUBLIC_ORIGIN=https://panel.example.com` değerini kendi adresinizle değiştirin ve `HB_SECURE_COOKIES=1` yapın. Adrese `/login` eklemeyin. Proxy, tarayıcının gönderdiği Origin başlığını korumalıdır. `HB_TRUST_PROXY` seçeneğini yalnızca güvenilir proxy gelen X-Forwarded-For başlığını gerçek istemci adresiyle değiştiriyorsa açın. Değişiklikten sonra konteyneri yenileyin.
 
-Varsayılan sınırlar **0,5 CPU ve 512 MB RAM**. Bunları `docker-compose.yml` içinden değiştirebilirsiniz. Veriler `./data` altında kalır. Sitenin verileri, oturumlar ve eklenen proxy bilgileri bu dizinde tutulur. Bu dizini, yedekleri ve `.env` dosyasını paylaşmayın.
+Varsayılan sınırlar **2 CPU ve 2 GB RAM**. Bunları `docker-compose.yml` içinden değiştirebilirsiniz. Veriler `./data` altında kalır. Sitenin verileri, oturumlar ve eklenen proxy bilgileri bu dizinde tutulur. Bu dizini, yedekleri ve `.env` dosyasını paylaşmayın.
 
 ## Düzenleme ve güncelleme
 
