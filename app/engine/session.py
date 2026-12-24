@@ -2,6 +2,7 @@
 import asyncio
 import random
 import re
+import time
 from urllib.parse import urlsplit, urljoin, unquote, urlencode, parse_qs
 from playwright.async_api import TimeoutError as BrowserTimeout
 from ..db import log, tx
@@ -20,6 +21,7 @@ CAPTCHA_TEXT = ("unusual traffic", "olağan dışı trafik", "olağandışı tra
                 "robot olmadığınızı doğrulayın")
 EMPTY_TEXT = ("sonuç bulunamadı", "did not match any documents", "hiçbir belge")
 SCAN = 35
+WAIT = 18.0
 
 def normalize_url(raw):
     raw = (raw or "").strip()
@@ -79,6 +81,28 @@ async def _consent(page):
         except Exception:
             continue
 
+async def _scan(page):
+    """Sayfadaki sonuç bağlantılarını (sıra, adres, indeks, alan adı) döner."""
+    try:
+        hrefs = await page.eval_on_selector_all("a[href]", "e=>e.map(x=>x.getAttribute('href'))")
+    except Exception:
+        return []
+    seen, out = set(), []
+    for i, raw in enumerate(hrefs):
+        href = unwrap(absolute(raw))
+        if not href or not href.startswith("http"):
+            continue
+        if "google" in urlsplit(href).netloc.lower():
+            continue
+        reg = behavior.registrable(href)
+        if not reg or reg in seen:
+            continue
+        seen.add(reg)
+        out.append((len(out) + 1, href, i, reg))
+        if len(out) >= SCAN:
+            break
+    return out
+
 async def _classify(page, domain):
     url = urlsplit(page.url)
     try:
@@ -91,41 +115,32 @@ async def _classify(page, domain):
         return "consent", None, None, None
 
     try:
-        await page.wait_for_selector("a[href]", state="attached", timeout=12000)
+        await page.mouse.wheel(0, 700)
     except Exception:
-        log("warn", f"bağlantı yok · {page.url[:90]} · {text[:110]}", "arama")
+        pass
+
+    target = behavior.registrable(domain)
+    deadline = time.monotonic() + WAIT
+    hits = []
+    while time.monotonic() < deadline:
+        hits = await _scan(page)
+        if hits:
+            break
+        try:
+            await page.mouse.wheel(0, 400)
+        except Exception:
+            pass
+        await asyncio.sleep(0.8)
+
+    if not hits:
+        log("warn", f"sonuç yok · {page.url[:90]} · {text[:110]}", "arama")
         return ("not-found" if any(s in text for s in EMPTY_TEXT) else "unreadable",
                 None, None, None)
 
-    await page.wait_for_timeout(700)
-    try:
-        hrefs = await page.eval_on_selector_all("a[href]", "e=>e.map(x=>x.getAttribute('href'))")
-    except Exception:
-        return "unreadable", None, None, None
-
-    target = behavior.registrable(domain)
-    seen = set()
-    rank = 0
-    for i, raw in enumerate(hrefs):
-        href = unwrap(absolute(raw))
-        if not href or not href.startswith("http"):
-            continue
-        if "google" in urlsplit(href).netloc.lower():
-            continue
-        reg = behavior.registrable(href)
-        if not reg or reg in seen:
-            continue
-        seen.add(reg)
-        rank += 1
+    for rank, href, idx, reg in hits:
         if reg == target:
-            return "ok", rank, href, i
-        if rank >= SCAN:
-            break
-
-    if rank:
-        return "not-found", None, None, None
-    log("warn", f"sonuç ayrıştırılamadı · {page.url[:90]} · {text[:110]}", "arama")
-    return ("not-found" if any(s in text for s in EMPTY_TEXT) else "unreadable", None, None, None)
+            return "ok", rank, href, idx
+    return "not-found", None, None, None
 
 async def _attempt(browser, row, opts, proxy, prof):
     fp = prof["fp"] or fingerprint.build(row["country"], opts["mobile_ratio"])
