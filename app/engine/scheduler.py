@@ -78,13 +78,16 @@ async def process(browser, row, opts):
         code = "timeout"
     finally:
         paths = row["progress"]["visited"]
-        with tx() as c:
-            c.executemany("INSERT INTO run_pages(run_id,step,path) VALUES(?,?,?)",
-                          [(row["run_id"], i, p) for i, p in enumerate(paths, 1)])
-            c.execute("UPDATE runs SET ended_at=datetime('now'),dwell_s=?,captcha=?,pages=?,"
-                      "found_rank=?,result_url=?,proxy_id=?,result=? WHERE id=?",
-                      (round(time.monotonic() - start, 1), int(code in ("captcha", "site-captcha")),
-                       len(paths), rank, url, pid, code, row["run_id"]))
+        try:
+            with tx() as c:
+                c.executemany("INSERT OR REPLACE INTO run_pages(run_id,step,path) VALUES(?,?,?)",
+                              [(row["run_id"], i, p) for i, p in enumerate(paths, 1)])
+                c.execute("UPDATE runs SET ended_at=datetime('now'),dwell_s=?,captcha=?,pages=?,"
+                          "found_rank=?,result_url=?,proxy_id=?,result=? WHERE id=?",
+                          (round(time.monotonic() - start, 1), int(code in ("captcha", "site-captcha")),
+                           len(paths), rank, url, pid, code, row["run_id"]))
+        except Exception as exc:
+            log("error", "kayıt yazılamadı · " + type(exc).__name__, "arama")
         log("info" if code in GOOD else "warn",
             f"{row['domain']} · {row['query']} · {session.STATUS.get(code, code)}", "arama")
     return code
@@ -104,7 +107,11 @@ async def batch(opts, manual=False, matched=None):
                     await process(browser, matched, opts)
                     return
                 while todo > 0:
-                    rows = claim(opts, min(todo, opts["max_concurrency"]), skipped, manual)
+                    try:
+                        rows = claim(opts, min(todo, opts["max_concurrency"]), skipped, manual)
+                    except Exception as exc:
+                        log("error", "claim hatası · " + type(exc).__name__, "plan")
+                        break
                     if not rows:
                         break
                     done = await asyncio.gather(*(process(browser, r, opts) for r in rows))
