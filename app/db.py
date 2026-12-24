@@ -11,7 +11,9 @@ def connect():
     settings.ensure_dirs()
     c = sqlite3.connect(settings.db_path, timeout=30, isolation_level=None)
     c.row_factory = sqlite3.Row
-    c.execute("PRAGMA journal_mode=WAL"); c.execute("PRAGMA foreign_keys=ON"); c.execute("PRAGMA busy_timeout=10000")
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("PRAGMA foreign_keys=ON")
+    c.execute("PRAGMA busy_timeout=10000")
     return c
 
 @contextmanager
@@ -38,11 +40,13 @@ def migrate():
         cols = {r[1] for r in c.execute("PRAGMA table_info(keywords)")}
         if "daily_cap" not in cols:
             c.execute("ALTER TABLE keywords ADD COLUMN daily_cap INTEGER")
-
+        c.execute("UPDATE settings SET value='300' WHERE key='session_timeout_s' "
+                  "AND CAST(value AS INTEGER) < 120")
 
 def init_db():
     settings.ensure_dirs()
-    with get_db() as c: c.executescript(SCHEMA.read_text(encoding="utf-8"))
+    with get_db() as c:
+        c.executescript(SCHEMA.read_text(encoding="utf-8"))
     migrate()
     with tx() as c:
         for b, v in DEFAULT_CURVE.items():
@@ -55,4 +59,6 @@ def get_setting(key, default=None):
 
 def set_setting(key, value):
     with tx() as c:
-        c.execute("INSERT INTO settings(key,value,updated_at) VALUES (?,?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=datetime('now')", (key, value))
+        c.execute("INSERT INTO settings(key,value,updated_at) VALUES (?,?,datetime('now')) "
+                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=datetime('now')",
+                  (key, value))
