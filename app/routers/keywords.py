@@ -22,13 +22,14 @@ def prepare_keywords(lines, country, lang, defaults):
     return queries, country, lang
 
 
-def _add(site_id: int, lines: list[str], country: str, lang: str, priority: str):
+def _add(site_id: int, lines: list[str], country: str, lang: str, priority: str, cap: str = "0"):
     url = f"/sites/{site_id}"
     try:
         number = float(priority)
+        cap_n = int(cap or 0)
     except ValueError:
         return RedirectResponse(url + "?notice=priority", 303)
-    if not isfinite(number) or number <= 0:
+    if not isfinite(number) or number <= 0 or cap_n < 0:
         return RedirectResponse(url + "?notice=priority", 303)
     with tx() as c:
         if not c.execute("SELECT 1 FROM sites WHERE id=?", (site_id,)).fetchone():
@@ -39,9 +40,9 @@ def _add(site_id: int, lines: list[str], country: str, lang: str, priority: str)
         except ValueError as error:
             return RedirectResponse(url + f"?notice={error}", 303)
         cur = c.executemany(
-            "INSERT INTO keywords(site_id, query, country, lang, priority) VALUES (?,?,?,?,?) "
-            "ON CONFLICT(site_id, query, country) DO NOTHING",
-            ((site_id, q, country, lang, number) for q in queries),
+            "INSERT INTO keywords(site_id, query, country, lang, priority, daily_cap) "
+            "VALUES (?,?,?,?,?,?) ON CONFLICT(site_id, query, country) DO NOTHING",
+            ((site_id, q, country, lang, number, cap_n or None) for q in queries),
         )
         added = cur.rowcount
     if not added:
@@ -57,9 +58,10 @@ def create(
     country: str = Form(""),
     lang: str = Form(""),
     priority: str = Form("1"),
+    daily_cap: str = Form("0"),
     _: str = Depends(require_auth),
 ):
-    return _add(site_id, [query], country, lang, priority)
+    return _add(site_id, [query], country, lang, priority, daily_cap)
 
 
 @router.post("/bulk")
