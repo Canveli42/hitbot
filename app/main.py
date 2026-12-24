@@ -6,6 +6,7 @@ from fastapi import Depends, FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from .config import settings
+from .panel_errors import panel_errors, record
 from .db import get_db, init_db, log, tx
 from .engine import planner, scheduler
 from .routers import events, keywords, plans, proxies, runs, settings as settings_router, sites
@@ -17,8 +18,15 @@ templates = Jinja2Templates(directory=str(Path(__file__).with_name("templates"))
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    settings.ensure_dirs(); init_db(); ensure_admin(); scheduler.recover()
-    log("info", "Panel başlatıldı", "main")
+    try:
+        settings.ensure_dirs()
+        init_db()
+        ensure_admin()
+        scheduler.recover()
+        log("info", "Panel başlatıldı", "main")
+    except Exception as exc:
+        record("main", "Panel başlatılamadı", exc=exc)
+        raise
     task = asyncio.create_task(scheduler.loop())
     try:
         yield
@@ -41,11 +49,16 @@ async def guard(request: Request, call_next):
         origin = request.headers.get("origin")
         if (request.headers.get("sec-fetch-site") in ("cross-site", "same-site")
                 or (origin and origin not in settings.allowed_origins)):
+            if request.url.path == "/login":
+                record("auth", "Giriş reddedildi · İstek kaynağı uygun değil", request=request, status=403)
             return PlainTextResponse("İstek reddedildi", status_code=403)
     if settings.ip_allowlist and request.url.path != "/healthz":
         if client_ip(request) not in settings.ip_allowlist:
+            if request.url.path == "/login":
+                record("auth", "Giriş reddedildi · IP izin listesinde yok",
+                       request=request, status=403, address=client_ip(request))
             return PlainTextResponse("IP izinli değil", status_code=403)
-    return await call_next(request)
+    return await panel_errors(request, call_next)
 
 @app.get("/healthz")
 def healthz(): return {"ok": True}
@@ -60,7 +73,8 @@ def login_form(request: Request):
 @app.post("/login", response_class=HTMLResponse)
 def login_submit(request: Request, username: str = Form(""), password: str = Form("")):
     if not verify_admin_password(password) or username != settings.admin_username:
-        log("warn", f"başarısız giriş ({client_ip(request)})", "auth")
+        record("auth", "Giriş başarısız · Kullanıcı adı veya şifre hatalı",
+               request=request, status=401, address=client_ip(request))
         return templates.TemplateResponse("login.html",
             {"request": request, "error": "Kullanıcı adı veya şifre hatalı."}, status_code=401)
     with get_db() as c:
