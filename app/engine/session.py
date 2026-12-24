@@ -19,6 +19,7 @@ STATUS = {
 CAPTCHA_TEXT = ("unusual traffic", "olağan dışı trafik", "olağandışı trafik",
                 "robot olmadığınızı doğrulayın")
 SELECTOR = "#rso a:has(h3), #search a:has(h3)"
+RETRY = ("captcha", "limited", "unreadable", "consent", "timeout")
 
 def normalize_url(raw):
     raw = (raw or "").strip()
@@ -83,7 +84,8 @@ async def _classify(page, domain):
 
     anchors = page.locator(SELECTOR)
     try:
-        await page.wait_for_selector(SELECTOR, state="attached", timeout=8000)
+        await page.wait_for_selector(SELECTOR, state="attached", timeout=15000)
+        await page.wait_for_timeout(800)
         total = await anchors.count()
     except Exception:
         return "unreadable", None, None, None
@@ -111,7 +113,7 @@ async def _attempt(browser, row, opts, proxy, prof):
             user_agent=fp["ua"], viewport=fp["viewport"], locale=fp["locale"],
             timezone_id=fp["timezone"], device_scale_factor=fp.get("scale", 1),
             is_mobile=fp.get("is_mobile", False), has_touch=fp.get("has_touch", False),
-            service_workers="block", proxy=pw_proxy(proxy["url"]),
+            proxy=pw_proxy(proxy["url"]),
             extra_http_headers={
                 "Accept-Language": f"{fp['locale']},en;q=0.8",
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -127,11 +129,11 @@ async def _attempt(browser, row, opts, proxy, prof):
         else:
             await page.goto("https://www.google.com/", wait_until="domcontentloaded", timeout=45000)
             await _consent(page)
-            await asyncio.sleep(random.uniform(1.5, 3.5))
+            await asyncio.sleep(random.uniform(2.0, 4.0))
 
             await page.goto(search_url(row["query"], row["country"], row["lang"]),
                             wait_until="domcontentloaded", timeout=60000)
-            await asyncio.sleep(random.uniform(0.6, 2.2))
+            await asyncio.sleep(random.uniform(0.8, 2.5))
             code, rank, url, idx = await _classify(page, row["domain"])
             state.update(rank=rank, url=url)
             if code != "ok":
@@ -173,7 +175,7 @@ async def run_session(browser, row, opts):
     last = ("no-proxy", None, None, 0, 0)
     with tx() as c:
         prof = profiles.acquire(c, row["site_id"], row["country"], opts["mobile_ratio"])
-    for attempt in range(3):
+    for attempt in range(4):
         with tx() as c:
             proxy = proxy_pool.pick(c, row["country"], used)
         if not proxy:
@@ -183,10 +185,10 @@ async def run_session(browser, row, opts):
         last = (code, rank, url, pages, pid)
         if code in ("ok", "visited", "end-links", "not-found"):
             return last
-        if code in ("captcha", "limited"):
+        if code in RETRY:
             with tx() as c:
                 proxy_pool.mark_fail(c, pid, 25)
-            await asyncio.sleep(random.uniform(3, 7))
+            await asyncio.sleep(random.uniform(3, 8))
             continue
         return last
     return last
