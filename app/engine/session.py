@@ -35,8 +35,8 @@ def normalize_url(raw):
         raise ValueError("domain")
     return host
 
-def search_url(query, country="tr", lang="tr", start=0):
-    params = {"q": query, "hl": lang, "gl": country}
+def search_url(query, country="tr", lang="tr", start=0, num=30):
+    params = {"q": query, "hl": lang, "gl": country, "num": num}
     if start:
         params["start"] = start
     return "https://www.google.com/search?" + urlencode(params) + "&gbv=1"
@@ -116,6 +116,7 @@ async def _find(page, row):
         if "/sorry/" in page.url or any(s in text for s in CAPTCHA_TEXT):
             return "captcha", None, None, None
         hits = await _scan(page)
+        log("info", f"sayfa {start}: {len(hits)} bağlantı", "arama")
         if not hits:
             log("warn", f"sayfa boş · {page.url[:90]} · {text[:100]}", "arama")
             continue
