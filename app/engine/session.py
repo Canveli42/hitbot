@@ -2,7 +2,7 @@
 import asyncio
 import random
 import re
-from urllib.parse import urlsplit, urljoin, unquote, urlencode, parse_qs
+from urllib.parse import urlsplit, unquote, urlencode, parse_qs
 
 import httpx
 from playwright.async_api import TimeoutError as BrowserTimeout
@@ -40,11 +40,11 @@ def normalize_url(raw):
         raise ValueError("domain")
     return host
 
-def search_url(query, country="tr", lang="tr", start=0):
+def serp_url(query, country="tr", lang="tr", start=0):
     params = {"q": query, "hl": lang, "gl": country, "num": 30}
     if start:
         params["start"] = start
-    return "https://www.google.com/search?" + urlencode(params)
+    return "https://www.google.com/search?" + urlencode(params) + "&gbv=1"
 
 def pw_proxy(url):
     u = urlsplit(url)
@@ -74,7 +74,7 @@ def _ranks(html, domain):
                 return rank, href
         if seen:
             break
-    return (None, None) if not seen else (None, None)
+    return None, None
 
 async def _serp(proxy_url, fp, row, start):
     headers = {
@@ -85,7 +85,7 @@ async def _serp(proxy_url, fp, row, start):
     try:
         async with httpx.AsyncClient(proxy=proxy_url, headers=headers, timeout=35,
                                      follow_redirects=True, trust_env=False) as client:
-            r = await client.get(search_url(row["query"], row["country"], row["lang"], start))
+            r = await client.get(serp_url(row["query"], row["country"], row["lang"], start))
     except Exception as exc:
         return "error", None, None, type(exc).__name__
 
@@ -102,10 +102,7 @@ async def _serp(proxy_url, fp, row, start):
     if r.status_code != 200:
         return "error", None, None, str(r.status_code)
 
-    for pattern in (RANK_URL, RANK_HREF):
-        if pattern.findall(html):
-            break
-    else:
+    if not (RANK_URL.search(html) or RANK_HREF.search(html)):
         return "unreadable", None, None, f"html={len(html)}"
 
     total = len(set(RANK_URL.findall(html) + RANK_HREF.findall(html)))
@@ -119,7 +116,7 @@ async def _find(proxy_url, fp, row):
     last = "unreadable"
     for start in PAGES:
         code, rank, href, note = await _serp(proxy_url, fp, row, start)
-        log("info" if code == "ok" else "warn", f"arama {start} · {code} · {note}", "arama")
+        log("info" if code in ("ok", "not-found") else "warn", f"arama {start} · {code} · {note}", "arama")
         if code == "ok":
             return code, rank, href
         if code in ("captcha", "limited", "consent", "error"):
@@ -158,7 +155,7 @@ async def _attempt(browser, row, opts, proxy, prof):
         page = await ctx.new_page()
 
         await page.goto(url, wait_until="domcontentloaded", timeout=60000,
-                        referer=search_url(row["query"], row["country"], row["lang"]))
+                        referer=serp_url(row["query"], row["country"], row["lang"]))
         state.update(clicked=True, url=page.url)
         await asyncio.sleep(random.uniform(1.0, 3.0))
 
