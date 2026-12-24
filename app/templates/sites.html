@@ -1,0 +1,57 @@
+{% extends "base.html" %}{% block body %}
+<h1 class="page-heading">Siteler</h1>
+<section class="card">
+  <h2>Site ekle</h2>
+  <p class="muted">Google araması için hedef alan adını ve en az bir anahtar kelimeyi gir. Her kelime ayrı bir arama olarak planlanır.</p>
+  {% set notice = request.query_params.get('notice') %}
+  {% if notice == 'invalid' %}
+  <p class="error" role="alert">Geçerli bir alan adı gir. Örneğin example.com yazabilirsin.</p>
+  {% elif notice == 'locale' %}<p class="error" role="alert">İki harfli ülke ve dil kodları gir. Örneğin ABD için ülke kodu us, İngilizce için dil kodu en.</p>
+  {% elif notice == 'empty' %}
+  <p class="error" role="alert">Site eklemek için en az bir anahtar kelime gir.</p>
+  {% elif notice == 'duplicate' %}
+  <p class="warn" role="alert">Bu adres zaten kayıtlı. Aşağıdaki listeden açabilirsin.</p>
+  {% endif %}
+  <form method="post" action="/sites" class="row" style="align-items:end">
+    <label style="flex:2 1 260px">Hedef alan adı
+      <input name="domain" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="example.com" required style="width:100%">
+    </label>
+    <label style="flex:1 1 180px">Not <small>(isteğe bağlı)</small>
+      <input name="notes" placeholder="Örn. Ürün sayfası" style="width:100%">
+    </label>
+    <label style="width:100%">Anahtar kelimeler <small>(her satıra bir kelime veya ifade)</small>
+      <textarea name="queries" rows="4" required placeholder="İlk arama ifadesi&#10;İkinci arama ifadesi" style="width:100%"></textarea>
+    </label>
+    {% for key, label in [('country', 'Ülke'), ('lang', 'Dil')] %}
+    <label style="width:84px">{{ label }}<input name="{{ key }}" value="{{ defaults[key] }}" pattern="[a-zA-Z]{2}" maxlength="2" title="İki harfli kod gir." required style="width:100%"></label>
+    {% endfor %}
+    <button>Site ekle</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Kayıtlı siteler <span class="badge">{{ sites|length }}</span></h2>
+  {% if sites %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Alan adı</th><th>Aktif / Toplam kelime</th><th>Durum</th><th style="text-align:right">İşlemler</th></tr></thead>
+    <tbody>
+    {% for s in sites %}
+    <tr>
+      <td class="message" style="min-width:155px"><a href="/sites/{{ s.id }}">{{ s.domain }}</a>
+      {% if s.notes %}<br><small>{{ s.notes }}</small>{% endif %}</td>
+      <td>{{ s.enabled_count }} / {{ s.kc }}</td>
+      <td>
+        {% if not s.active %}<span class="badge status">Pasif</span>
+        {% elif not s.enabled_count %}<a class="badge warn" href="/sites/{{ s.id }}">Aktif kelime yok</a>
+        {% else %}<span class="badge status ok">Aktif</span>{% endif %}
+      </td>
+      <td style="text-align:right">
+        <form method="post" action="/sites/{{ s.id }}/toggle" style="display:inline"><button>{{ "Durdur" if s.active else "Başlat" }}</button></form>
+        <form method="post" action="/sites/{{ s.id }}/delete" style="display:inline" onsubmit="return confirm('Bu adresi, bağlı kelimeleri ve planları silmek istiyor musun?')"><button>Sil</button></form>
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<div class="empty">Henüz site eklenmedi.</div>{% endif %}
+</section>
+{% endblock %}

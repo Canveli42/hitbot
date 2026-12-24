@@ -1,0 +1,24 @@
+{% extends "base.html" %}{% block body %}
+<div class="row between page-heading">
+  <h1>Günlük plan</h1>
+  <form method="post" action="/settings/plan"><button>{{ icon('plus') }} Bugünün planını güncelle</button></form>
+</div>
+{% if request.query_params.get("notice")=="ready" %}<p class="{{ 'ok' if total else 'warn' }}" role="status">{{ 'Plan güncellendi. Önceki aramalar sayaca dahil.' if total else 'Plan için bir site ve aktif anahtar kelime ekle.' }}</p>{% endif %}
+<section class="card">
+  <div class="row between"><h2>Bugün · {{ today.split('-')|reverse|join('.') }}</h2><span class="badge">{{ sent }} / {{ total }} arama</span></div>
+  <div class="progress" style="margin-block:16px;background:var(--edge);border-radius:6px;height:7px;overflow:hidden"><div style="background:var(--accent);height:100%;width:{{ (100*sent/total)|int if total else 0 }}%"></div></div>
+  <div class="row between"><span class="muted">Yalnızca aktif siteler ve kelimeler planlanır. Her deneme günlük kotaya dahildir.</span><a href="/settings">Takip ayarları →</a></div>
+</section>
+<section class="card">
+  <div class="row between"><h2>Arama planları</h2><a href="/runs">Oturumları aç →</a></div>
+  {% if plans %}
+  <div class="table-wrap"><table>
+  <thead><tr><th>Tarih</th><th>Site</th><th>Anahtar kelime</th><th>Ülke</th><th>Öncelik</th><th>Arama / Hedef</th></tr></thead>
+  <tbody>{% for p in plans %}
+  <tr><td class="when">{{ p.run_date.split('-')|reverse|join('.') }}</td><td><a href="/sites/{{ p.site_id }}">{{ p.domain }}</a></td>
+  <td class="message">{{ p.query }}</td><td>{{ p.country|upper }}</td><td>{{ '%g'|format(p.priority) }}</td>
+  <td><span class="badge {{ 'ok' if p.sent>=p.daily_target }}">{{ p.sent }} / {{ [p.sent,p.daily_target]|max }}</span></td></tr>
+  {% endfor %}</tbody></table></div>
+  {% else %}<div class="empty"><p>Henüz plan yok. Site ve kelimelerini ekledikten sonra bugünün planını oluşturabilirsin.</p><a class="button secondary" href="/sites">Siteleri aç →</a></div>{% endif %}
+</section>
+{% endblock %}

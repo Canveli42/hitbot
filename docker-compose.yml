@@ -1,0 +1,36 @@
+services:
+  hitbot:
+    build: .
+    command: ["uvicorn","app.main:app","--host","0.0.0.0","--port","8080","--no-access-log"]
+    init: true
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 0.5
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 512
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HOME: /tmp
+      PYTHONDONTWRITEBYTECODE: "1"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - type: bind
+        source: ./data
+        target: /app/data
+        bind:
+          create_host_path: false
+      - ./app:/app/app:ro
+      - /usr/share/zoneinfo/Europe/Istanbul:/usr/share/zoneinfo/Europe/Istanbul:ro
+    shm_size: 1gb
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=768m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

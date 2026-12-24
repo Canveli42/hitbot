@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block styles %}
+<style>
+.welcome{min-height:100vh;min-height:100svh;display:grid;align-items:center;background:radial-gradient(ellipse at 30% 40%,#102e3255,transparent 60%)}
+.welcome main{width:min(960px,100%);padding-block:32px}
+.entry{display:grid;grid-template-columns:1fr 1.15fr;border:1px solid #2a3a46;border-radius:22px;overflow:hidden;background:var(--panel);box-shadow:0 28px 90px #02050766}
+.cover,.login{padding:clamp(26px,5vw,54px)}
+.cover{border-right:1px solid #2a3a46;display:flex;flex-direction:column;justify-content:space-between;gap:26px;background:radial-gradient(circle,#8eefda14 1px,transparent 1.5px) 0 0/18px 18px,linear-gradient(140deg,#173d39,#10202e 80%)}
+.cover .lens{width:82%;align-self:center}
+.cover h2{font-size:23px;margin:0 0 8px}
+.cover p{margin:0;color:#b7c9d9}
+.login{align-self:center}
+.login h1{margin-bottom:24px}
+.login form,.login label,.password-group{display:grid;gap:18px;font-weight:550}
+.login label,.password-group{gap:7px}
+.login input{padding:12px 14px;width:100%;font-weight:400}
+.login .password{position:relative}
+.login input[type=password],.login .password input{padding-right:48px}
+.peek{position:absolute;right:3px;top:3px;padding:0;width:40px;height:40px;background:none;color:var(--muted)}
+.peek:hover,.peek[aria-pressed=true]{color:var(--accent)}
+.login .submit{margin-top:5px;padding:12px}
+@media(max-width:710px){
+  .entry{display:block;max-width:440px;margin:auto}
+  .cover{flex-direction:row;align-items:center;padding-block:16px;border-right:0;border-bottom:1px solid var(--edge)}
+  .cover .lens{width:76px}
+  .cover div{display:none}
+}
+</style>
+{% endblock %}
+{% block body %}
+<div class="entry">
+  <aside class="cover">
+    {{ logo() }}
+    {{ lens() }}
+    <div><h2>Sıralama takibi</h2><p>Sitelerinin Google aramalarında hangi sırada göründüğünü anahtar kelime bazında takip et.</p></div>
+  </aside>
+  <section class="login">
+    <h1>Giriş yap</h1>
+    {% if request.query_params.get('changed') == '1' %}<p class="ok">Şifren değişti. Tekrar giriş yapabilirsin.</p>{% endif %}
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <form method="post" action="/login">
+      <label for="username">Kullanıcı adı
+        <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" autofocus required>
+      </label>
+      <div class="password-group"><label for="password">Şifre</label>
+        <span class="password">
+          <input id="password" type="password" name="password" autocomplete="current-password" required>
+          <button class="peek" type="button" aria-label="Şifreyi göster" aria-pressed="false" onclick="const p=document.getElementById('password');p.type=p.type==='password'?'text':'password';this.setAttribute('aria-pressed',p.type==='text')">{{ icon('eye') }}</button>
+        </span>
+      </div>
+      <button class="submit">Panele gir {{ icon('arrow') }}</button>
+    </form>
+  </section>
+</div>
+{% endblock %}

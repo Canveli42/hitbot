@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block body %}
+<style>
+.proxy-add{display:grid;grid-template-columns:minmax(0,2fr) minmax(210px,1fr);gap:20px}
+.proxy-add label{display:grid;gap:6px}
+.proxy-add textarea{width:100%;font-family:ui-monospace,monospace;line-height:1.65}
+.proxy-add details{margin-top:10px}
+.proxy-add summary{cursor:pointer;color:var(--link)}
+.proxy-add details code{display:block;margin:6px 0}
+.proxy-controls{display:grid;gap:12px;align-content:start}
+.proxy-list .row{margin-bottom:12px}
+.proxy-list button{padding:6px 11px}
+.proxy-list form{display:inline}
+.proxy-list .actions{text-align:right}
+.proxy-list .address{overflow-wrap:anywhere;max-width:350px}
+.proxy-list .number{text-align:right;white-space:nowrap}
+@media(max-width:740px){
+  .proxy-add{grid-template-columns:1fr}
+  .proxy-list thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .proxy-list tr{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;border-top:1px solid var(--edge);padding:14px 0}
+  .proxy-list td{border:0;padding:0}
+  .proxy-list .address{width:100%;max-width:none}
+  .proxy-list .number::before{content:attr(data-name) " ";color:var(--muted)}
+  .proxy-list .actions{margin-left:auto}
+  .proxy-list button{padding:9px 13px}
+}
+</style>
+{% set total = stats.total or 0 %}
+{% set off = stats.off or 0 %}
+{% set ok = stats.ok or 0 %}
+{% set failed = (stats.bad or 0) + (stats.dead or 0) %}
+<div class="row between page-heading">
+  <h1>Proxy havuzu</h1>
+  <form method="post" action="/proxies/check">
+    <button class="secondary" {% if total <= off + ok %}disabled{% endif %}>Sağlık kontrolü</button>
+  </form>
+</div>
+<div class="grid metrics">
+  {% for title, count, cls in [('Toplam',total,''),('Sağlam',ok,'ok'),('Bağlantı hatası',failed,'warn'),('Kapalı',off,'muted')] %}
+  <div class="kpi"><span>{{ title }}</span><strong class="{{ cls }}">{{ count }}</strong></div>
+  {% endfor %}
+</div>
+<section class="card">
+  <h2>Proxy ekle</h2>
+  <form class="proxy-add" method="post" action="/proxies/bulk" autocomplete="off">
+    <div>
+      <label>Adresler
+        <textarea name="lines" rows="6" required spellcheck="false" autocapitalize="off" aria-describedby="proxy-help" placeholder="proxy.example.com:8080|tr&#10;proxy.example.org:3128"></textarea>
+      </label>
+      <p id="proxy-help" class="muted">Her satıra bir adres girin. Satırın sonundaki <code>|tr</code> gibi ülke kodları varsayılanın yerine geçer.</p>
+      <details>
+        <summary>Desteklenen adres biçimleri</summary>
+        <code>sunucu:port</code>
+        <code>sunucu:port:kullanıcı:şifre</code>
+        <code>http://kullanıcı:şifre@sunucu:port</code>
+      </details>
+    </div>
+    <div class="proxy-controls">
+      <label>Varsayılan ülke (isteğe bağlı)
+        <input name="country" placeholder="tr" maxlength="2" pattern="[A-Za-z]{2}" title="İki harfli ülke kodu" autocapitalize="off">
+      </label>
+      <label>Proxy türü
+        <select name="kind">
+          <option value="residential">Konut</option>
+          <option value="mobile">Mobil</option>
+          <option value="datacenter">Veri merkezi</option>
+        </select>
+      </label>
+      <button>Listeye ekle</button>
+    </div>
+  </form>
+</section>
+<section class="card proxy-list">
+  <div class="row between">
+    <h2>Kayıtlı adresler</h2>
+    {% if total %}<a href="/proxies">Listeyi yenile ↻</a>{% endif %}
+  </div>
+  {% if proxies %}
+  <p class="muted">Sağlık kontrolü, henüz doğrulanmamış veya hata veren aktif adresleri Ayarlar sayfasındaki grup büyüklüğüne göre sınar. Sonuçlar için listeyi yenileyin.</p>
+  {% if total > proxies|length %}<p class="muted">{{ total }} kayıttan {{ proxies|length }} tanesi gösteriliyor.</p>{% endif %}
+  {% set kinds = {'residential':'Konut', 'mobile':'Mobil', 'datacenter':'Veri merkezi'} %}
+  {% set labels = {'ok':('Sağlam','ok'), 'bad':('Hata','warn'), 'dead':('Erişilemiyor','error'), 'off':('Kapalı','')} %}
+  <div class="table-wrap">
+    <table aria-label="Kayıtlı proxy adresleri">
+      <thead><tr>
+        <th>Adres</th><th>Ülke</th><th>Tür</th><th>Durum</th>
+        <th class="number">Gecikme</th><th class="number">Hata</th><th class="actions">İşlemler</th>
+      </tr></thead>
+      <tbody>
+      {% for p in proxies %}
+        {% set label, cls = labels.get(p.health if p.active else 'off', ('Kontrol bekliyor','')) %}
+        {% set endpoint = p.masked.rsplit('@',1)[-1] %}
+        <tr>
+          <td class="address"><code>{{ endpoint }}</code> <small>· #{{ p.id }}</small></td>
+          <td>{{ (p.country or '—')|upper }}</td>
+          <td>{{ kinds.get(p.kind,p.kind) }}</td>
+          <td><span class="badge status {{ cls }}">{{ label }}</span></td>
+          <td class="number" data-name="Gecikme">{{ (p.latency_ms ~ ' ms') if p.active and p.health == 'ok' and p.latency_ms is not none else '—' }}</td>
+          <td class="number" data-name="Hata">{{ p.fail_count }}</td>
+          <td class="actions">
+            <form method="post" action="/proxies/{{ p.id }}/toggle">
+              <button class="secondary" aria-label="Proxy {{ p.id }} için {{ 'kapat' if p.active else 'aç' }}">{{ 'Kapat' if p.active else 'Aç' }}</button>
+            </form>
+            <form method="post" action="/proxies/{{ p.id }}/delete" onsubmit="return confirm('Bu proxy kaydı silinsin mi?')">
+              <button class="danger" aria-label="Proxy {{ p.id }} kaydını sil">Sil</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty">Henüz proxy eklenmedi. Doğrudan site kontrolü için bu alanı boş bırakabilirsiniz.</div>
+  {% endif %}
+</section>
+{% endblock %}

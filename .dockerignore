@@ -1,0 +1,14 @@
+*
+!app/
+!app/**
+!requirements.txt
+!Dockerfile
+
+**/.env*
+**/*.db*
+**/*.sqlite*
+**/*.pem
+**/*.key
+**/data
+**/__pycache__
+**/*.pyc

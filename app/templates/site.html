@@ -1,0 +1,74 @@
+{% extends "base.html" %}{% block body %}
+<div class="page-heading">
+  <a href="/sites">← Siteler</a>
+  <div class="row between" style="margin-top:10px">
+    <h1>{{ site.domain }}</h1>
+    <span class="badge status {{ 'ok' if site.active }}">{{ 'Aktif' if site.active else 'Pasif' }}</span>
+  </div>
+  {% if site.notes %}<p class="message muted">{{ site.notes }}</p>{% endif %}
+</div>
+<section class="card">
+  <h2>Anahtar kelime ekle</h2>
+  <p class="muted">Planlama ve Google araması için sitenin ve en az bir anahtar kelimenin aktif olması gerekir.</p>
+  {% if not site.active %}<p class="warn">Bu site pasif. Planlamaya katmak için Siteler sayfasından başlat.</p>
+  {% elif not keywords|selectattr('active')|list %}<p class="warn">Aktif kelime yok. Bir kelime ekleyene veya etkinleştirene kadar site plana girmez.</p>{% endif %}
+  {% set notice = request.query_params.get('notice') %}
+  {% if notice == 'duplicate' %}<p class="warn" role="alert">Girdiğin kelimeler zaten kayıtlı.</p>
+  {% elif notice == 'empty' %}<p class="error" role="alert">En az bir kelime gir.</p>
+  {% elif notice == 'locale' %}<p class="error" role="alert">İki harfli ülke ve dil kodları gir. Örneğin ABD için ülke kodu us, İngilizce için dil kodu en.</p>
+  {% elif notice == 'priority' %}<p class="error" role="alert">Öncelik için sıfırdan büyük, sonlu bir sayı gir.</p>{% endif %}
+  <form method="post" action="/keywords" class="row" style="align-items:end">
+    <input type="hidden" name="site_id" value="{{ site.id }}">
+    <label style="flex:2 1 230px">Kelime veya ifade
+      <input name="query" placeholder="Örn. kablosuz kulaklık" required style="width:100%">
+    </label>
+    {% for key, label in [('country', 'Ülke'), ('lang', 'Dil')] %}
+    <label style="width:84px">{{ label }}<input name="{{ key }}" value="{{ defaults[key] }}" pattern="[a-zA-Z]{2}" maxlength="2" title="İki harfli kod gir." required style="width:100%"></label>
+    {% endfor %}
+    <label style="width:92px">Öncelik<input name="priority" type="number" value="1" step="any" required style="width:100%"></label>
+    <button>Ekle</button>
+  </form>
+  <details style="margin-top:16px">
+    <summary style="cursor:pointer;color:var(--link)">Toplu kelime ekle</summary>
+    <form method="post" action="/keywords/bulk" style="margin-top:10px">
+      <input type="hidden" name="site_id" value="{{ site.id }}">
+      <label>Her satıra bir kelime veya ifade yaz.
+        <textarea name="queries" rows="5" required style="width:100%;margin:8px 0"></textarea>
+      </label>
+      <div class="row" style="align-items:end">
+    {% for key, label in [('country', 'Ülke'), ('lang', 'Dil')] %}
+    <label style="width:84px">{{ label }}<input name="{{ key }}" value="{{ defaults[key] }}" pattern="[a-zA-Z]{2}" maxlength="2" title="İki harfli kod gir." required style="width:100%"></label>
+    {% endfor %}
+      <button>Toplu ekle</button>
+      </div>
+    </form>
+  </details>
+</section>
+<section class="card">
+  <h2>Kelimeler <span class="badge">{{ keywords|length }}</span></h2>
+  {% if keywords %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Kelime</th><th>Ülke / Dil</th><th>Öncelik</th><th>Son sıralama</th><th>Durum</th><th style="text-align:right">İşlemler</th></tr></thead>
+    <tbody>
+    {% for k in keywords %}
+    <tr>
+      <td class="message" style="min-width:120px"><a href="https://www.google.com/search?q={{ k.query|urlencode }}&amp;gl={{ k.country|urlencode }}&amp;hl={{ k.lang|urlencode }}" target="_blank" rel="noopener noreferrer" title="Google’da ara">{{ k.query }} ↗</a></td>
+      <td class="muted">{{ k.country }} / {{ k.lang }}</td><td>{{ "%g"|format(k.priority) }}</td>
+      <td>
+        {% if k.run_id is none %}<span class="muted">Bekliyor</span>
+        {% elif k.result == 'captcha' %}<a href="/runs" class="warn">CAPTCHA · Oturumlar ↗</a>
+        {% elif k.found_rank is not none %}<span class="ok">{{ k.found_rank }}.</span>
+        {% else %}<span class="muted">Sıra yok</span>{% endif %}
+      </td>
+      <td><span class="badge status {{ 'ok' if k.active }}">{{ 'Aktif' if k.active else 'Pasif' }}</span></td>
+      <td style="text-align:right">
+        <form method="post" action="/keywords/{{ k.id }}/toggle" style="display:inline"><button>{{ "Durdur" if k.active else "Başlat" }}</button></form>
+        <form method="post" action="/keywords/{{ k.id }}/delete" style="display:inline" onsubmit="return confirm('Bu anahtar kelimeyi silmek istiyor musun?')"><button>Sil</button></form>
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<div class="empty">Henüz anahtar kelime yok.</div>{% endif %}
+</section>
+{% endblock %}

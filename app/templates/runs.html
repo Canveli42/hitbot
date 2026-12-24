@@ -1,0 +1,191 @@
+{% extends "base.html" %}
+{% block styles %}
+<style>
+.sessions summary{cursor:pointer;color:var(--link)}
+.sessions summary:hover{color:var(--accent)}
+.sessions td{vertical-align:top}
+.sessions .time,.sessions .page-list summary{white-space:nowrap}
+.page-list ol{margin:8px 0 0;padding:6px 8px 6px 26px;min-width:145px;max-width:260px;background:#0d151f;border-radius:8px}
+.page-list li{padding:4px 0;overflow-wrap:anywhere;font-size:12px}
+.manual{margin-top:8px;min-width:164px;max-width:350px;white-space:normal}
+.manual[open]{min-width:min(300px,72vw)}
+.manual textarea,.manual input{width:100%;padding:8px 10px}
+.manual form{display:grid;gap:10px}
+.manual label{display:grid;gap:5px}
+.manual .rank-only{display:grid;grid-template-columns:1fr auto;align-items:end;gap:10px}
+.manual .rank-only button{height:37px}
+button.visit{background:var(--accent);color:#052c21;border-color:transparent;padding:9px 12px}
+button.visit:hover{color:#052c21}
+.manual small{display:block}
+.manual [aria-live]{font-size:12px}
+@media(max-width:740px){
+ .sessions thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ .sessions tbody tr{display:grid;gap:10px;grid-template-columns:repeat(3,minmax(0,1fr));padding:16px 0;border-bottom:1px solid var(--edge)}
+ .sessions td{border-bottom:0;padding:0}
+ .sessions .when,.sessions .message,.sessions .outcome{grid-column:1/-1;width:auto}
+ .sessions .metric:before{content:attr(data-label);display:block;color:var(--muted);font-size:12px;margin-bottom:3px}
+ .sessions .page-list summary{white-space:normal}
+ .sessions .metric:has(details[open]){grid-column:1/-1;order:1}
+ .sessions td:nth-child(5){grid-column:3}
+ .sessions .manual,.sessions .manual[open]{max-width:none;min-width:0}
+ .sessions .badge{white-space:normal}
+ .sessions .rank-only button{height:41px}
+}
+</style>
+{% endblock %}
+{% block body %}
+<div class="row between page-heading">
+  <h1>Oturumlar</h1>
+  <div class="row">
+    <a class="button secondary" href="/runs">Yenile</a>
+    {% if busy %}<form method="post" action="/settings/stop"><button class="danger">Aramaları durdur</button></form>
+    {% else %}<form method="post" action="/settings/run"><button>{{ icon("search") }} Şimdi ara</button></form>{% endif %}
+  </div>
+</div>
+{% set note=request.query_params.get('notice') %}
+{% set messages={
+  'empty':'Bekleyen kelime yok. Siteleri, kelimeleri ve günlük kotayı kontrol et.',
+  'proxy':'Seçili proxy hazır değil. Bağlantı ayarlarını kontrol et.',
+  'stale':'Bu kayıt değişti. Sayfayı yenile.',
+  'saved':'Manuel kontrol kaydedildi.',
+  'stopped':'Aramalar durduruldu.',
+  'busy':'Bir arama grubu zaten çalışıyor.',
+  'invalid-url':'Arama sonucundaki hedef siteye ait geçerli bağlantıyı ve pozitif bir sıra gir.',
+  'disabled':'Gezinme kapalı veya site ya da anahtar kelime pasif. Ayarları ve site durumunu kontrol et.',
+  'started':'Oturum başlatıldı. Sonuçları aşağıdaki listeden takip edebilirsin.'
+} %}
+{% if note in messages %}<p role="status" class="{{ 'ok' if note in ['saved','started'] else 'warn' }}">{{ messages[note] }}</p>{% endif %}
+{% if busy %}
+<p class="badge status ok" role="status">Oturum sürüyor · Sonuçlar otomatik yenilenir</p>
+<script>setInterval(()=>{if(!document.querySelector('details[open]'))location.replace('/runs')},5000)</script>
+{% endif %}
+<div class="grid" style="margin-bottom:18px">{% for title,n in [('Bugünkü arama',agg.today),('Sıra bulundu',agg.found),('Doğrulama istendi',agg.captcha)] %}
+<div class="kpi"><span>{{ title }}</span><strong>{{ n }}</strong></div>{% endfor %}</div>
+<section class="card">
+  <div class="row between"><h2>Google sonuçları</h2><a href="/settings">Arama ayarları →</a></div>
+  <p class="muted">İlk sayfadaki organik sonuçlar kontrol edilir. Doğrulama istenirse otomatik arama durur. Gezinme açıksa ziyaret edilen adresleri sayfa sayısına tıklayarak görebilirsin.</p>
+  {% if runs %}
+  <div class="table-wrap"><table class="sessions">
+  <thead><tr><th>Başlangıç</th><th>Anahtar kelime / Site</th><th>Sıra</th><th>Sayfa</th><th>Süre</th><th>Sonuç</th></tr></thead>
+  <tbody>{% for r in runs %}
+  <tr><td class="muted when">{{ r.started_at }}</td>
+  <td class="message">{% if r.search_url %}<a href="{{ r.search_url }}" target="_blank" rel="noopener noreferrer" title="Google’da aç">{{ r.query }} ↗</a>{% else %}Silinen kelime{% endif %}
+    <br><small>{% if r.result_url %}<a href="{{ r.result_url }}" target="_blank" rel="noopener noreferrer">{{ r.domain }} ↗</a>{% else %}{{ r.domain or '—' }}{% endif %}</small></td>
+  <td class="metric" data-label="Sıra">{% if r.found_rank %}<strong class="ok">#{{ r.found_rank }}</strong>{% else %}—{% endif %}</td>
+  <td class="metric" data-label="Sayfa">
+    {% if r.visited %}
+    <details class="page-list">
+      <summary>{{ r.pages }} sayfa</summary>
+      <ol aria-label="Ziyaret edilen sayfalar">{% for path in r.visited %}<li><code>{{ path }}</code></li>{% endfor %}</ol>
+    </details>
+    {% else %}{{ r.pages or 0 }}{% endif %}
+  </td>
+  <td class="metric muted time" data-label="Süre">{{ ('%.1f'|format(r.dwell_s or 0))~' sn' if r.ended_at else '—' }}</td>
+  <td class="outcome"><span class="badge {{ 'ok' if r.result in ['ok','manual','visited','end-links'] else 'warn' if r.result not in ['not-found','running'] else '' }}">{{ r.status_text }}</span>
+  {% if not r.found_rank and r.query and r.result in ['captcha','consent','limited','unreadable','timeout','error'] %}
+  <details class="manual">
+    <summary>Tarayıcıdan kontrol et</summary>
+    <p><a href="{{ r.search_url }}" target="_blank" rel="noopener noreferrer">Google’da ara ↗</a> ve sonuçları kendin kontrol et. İstersen sonuç sayfasını kopyalayıp buraya yapıştır.</p>
+    <textarea class="import-results" aria-label="Google sonuçlarını yapıştır" data-host="{{ r.domain }}" rows="2" placeholder="Sonuçları veya sıralı bağlantıları yapıştır"></textarea>
+    <p class="muted" aria-live="polite">Sırayı kontrol et veya elle gir. İlk sayfada yoksa 0 yaz.</p>
+    <form action="/runs/{{ r.id }}/confirm" method="post" autocomplete="off">
+      <div class="rank-only">
+        <label>Sıra<input type="number" name="rank" min="0" required placeholder="Sıra" aria-label="Manuel sıra"></label>
+        <button type="submit" formnovalidate>Kaydet</button>
+      </div>
+      <label>Sonuç bağlantısı (isteğe bağlı)
+        <input name="result_url" type="url" placeholder="https://{{ r.domain }}/" inputmode="url" spellcheck="false" autocapitalize="none">
+      </label>
+      <small class="url-note" aria-live="polite"></small>
+      <button type="submit" class="visit" name="visit" value="1" disabled>Kaydet ve gezin</button>
+      <small>Yapıştırdığın içerik tarayıcıda işlenir. “Kaydet” yalnızca sırayı gönderir. “Kaydet ve gezin” ayrıca {{ r.domain }} ile eşleşen bağlantıyı gönderir.</small>
+    </form>
+  </details>
+  {% endif %}</td></tr>
+  {% endfor %}</tbody></table></div>
+  {% else %}<div class="empty"><p>Henüz arama yapılmadı.</p><a href="/plans" class="button secondary">Günlük planı aç →</a></div>{% endif %}
+</section>
+<script>
+const cleanHost = h => h.toLowerCase().replace(/^www\./,'').replace(/\.$/,'');
+function checkedURL(raw){
+  if(!/^https?:\/\//i.test(raw) || /[\\\s]/.test(raw))return null;
+  try{
+    const u=new URL(raw);
+    if(u.username || u.password || u.port || /(^|\.)google\.com(\.tr)?$/.test(cleanHost(u.hostname)))return null;
+    u.hash='';
+    return u;
+  }catch{return null;}
+}
+function matchesTarget(url,target){
+  if(!url || !target)return false;
+  const site=cleanHost(target), host=cleanHost(url.hostname);
+  return host===site || host.endsWith('.'+site);
+}
+// The clipboard is parsed locally. The textarea is outside the submitted form.
+function estimateRank(html, text, target){
+  let links=[];
+  if(html && html.length<5000000){
+    const tpl=document.createElement('template');
+    tpl.innerHTML=html;
+    const root=tpl.content.querySelector('#rso') || tpl.content.querySelector('#search') || tpl.content;
+    links=Array.from(root.querySelectorAll('h3'))
+      .filter(h=>!h.closest('#tads,#bottomads,[data-text-ad],[data-ta-slot]'))
+      .map(h=>h.closest('a[href]')?.getAttribute('href')).filter(Boolean);
+  }
+  if(!links.length) links=text.slice(0,500000).split(/\r?\n/).map(s=>s.trim()).filter(s=>/^https?:\/\/\S+$/i.test(s));
+  const seen=new Set();
+  for(const href of links){
+    try{
+      let raw=href;
+      const wrapper=new URL(raw,'https://www.google.com/');
+      if(['google.com','google.com.tr'].includes(cleanHost(wrapper.hostname)) && wrapper.pathname==='/url'){
+        raw=wrapper.searchParams.get('q') || wrapper.searchParams.get('url') || '';
+      }
+      const url=checkedURL(raw);
+      if(!url)continue;
+      seen.add(url.href);
+
+      if(matchesTarget(url,target))return {rank:seen.size,url:url.href};
+    }catch{continue;}
+  }
+  return null;
+}
+for(const field of document.querySelectorAll('.import-results')){
+  const form=field.closest('details').querySelector('form');
+  const rank=form.elements.rank, link=form.elements.result_url;
+  const visit=form.querySelector('.visit'), target=field.dataset.host;
+  function updateAction(){
+    const url=checkedURL(link.value.trim());
+    const match=matchesTarget(url,target);
+    const positive=rank.validity.valid && rank.valueAsNumber>0;
+    visit.disabled=!positive || !match;
+    form.querySelector('.url-note').textContent=link.value && !match
+      ? 'Yalnızca '+target+' ile eşleşen bağlantıları kullanabilirsin.'
+      : !positive ? 'Gezinmek için pozitif bir sıra ve bağlantı gir.' : '';
+    return !visit.disabled ? url.href : null;
+  }
+  form.addEventListener('input',updateAction);
+  form.addEventListener('submit',event=>{
+    const url=updateAction();
+    if(!rank.reportValidity() || (event.submitter===visit && !url))event.preventDefault();
+    else if(event.submitter===visit)link.value=url;
+  });
+  form.addEventListener('formdata',event=>{
+    if(!event.formData.has('visit'))event.formData.delete('result_url');
+  });
+  field.addEventListener('paste',ev=>{
+    if(!ev.clipboardData)return;
+    ev.preventDefault();
+    const result=estimateRank(ev.clipboardData.getData('text/html'),ev.clipboardData.getData('text/plain'),target);
+    rank.value=result ? result.rank : '';
+    link.value=result ? result.url : '';
+    field.nextElementSibling.textContent=result
+      ? 'Önerilen sıra '+result.rank+'. Kaydetmeden önce sırayı ve adresi kontrol et.'
+      : 'Eşleşme bulunamadı. Sırayı elle gir veya her satıra bir bağlantı yapıştır.';
+    updateAction();
+    rank.focus();
+  });
+  updateAction();
+}
+</script>
+{% endblock %}

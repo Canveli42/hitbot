@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="row between page-heading">
+  <h1>Kayıtlar</h1>
+  {% if events %}
+  <form method="post" action="/events/clear" onsubmit="return confirm('Tüm olay kayıtları kalıcı olarak silinecek. Devam etmek istiyor musun?')">
+    <button class="danger">Kayıtları temizle</button>
+  </form>
+  {% endif %}
+</div>
+<section class="card">
+  <div class="row between" style="margin-bottom:10px">
+    <h2>Son olaylar <span class="badge" id="event-count" aria-live="polite">{{ events|length }}</span></h2>
+    {% if events %}
+    <div class="row">
+      <input id="find" type="search" placeholder="Kayıtlarda ara" aria-label="Kayıtlarda ara">
+      <select id="level" aria-label="Kayıt türü">
+        <option value="">Tüm türler</option>
+        <option value="info">Bilgi</option>
+        <option value="warn">Uyarı</option>
+        <option value="error">Hata</option>
+      </select>
+    </div>
+    {% endif %}
+  </div>
+  <table class="log-table">
+    <thead><tr><th>Zaman</th><th>Tür</th><th>Kaynak</th><th>Mesaj</th></tr></thead>
+    <tbody>
+    {% for e in events %}
+      {% set key = 'warn' if e.level == 'warning' else e.level %}
+      <tr data-kind="{{ key }}">
+        <td class="when muted">{{ e.ts }}</td>
+        <td><span class="badge {{ {'warn':'warn','error':'error'}.get(key,'') }}">{{ {'info':'Bilgi','warn':'Uyarı','error':'Hata'}.get(key,key) }}</span></td>
+        <td class="muted">{{ e.scope or '—' }}</td>
+        <td class="message">{{ e.message }}</td>
+      </tr>
+    {% else %}
+      <tr><td class="empty" colspan="4">Henüz kayıt yok.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="empty" id="no-match" hidden>Eşleşen kayıt bulunamadı.</p>
+</section>
+{% if events %}
+<script>
+const searchBox = document.getElementById('find');
+const typeBox = document.getElementById('level');
+const rows = Array.from(document.querySelectorAll('tr[data-kind]'), item =>
+  ({item, text:item.textContent.toLocaleLowerCase('tr-TR')}));
+function filterRows() {
+  const needle = searchBox.value.trim().toLocaleLowerCase('tr-TR');
+  let count = 0;
+  for (const {item, text} of rows) {
+    const match = (!typeBox.value || item.dataset.kind === typeBox.value) && text.includes(needle);
+    item.style.display = match ? '' : 'none';
+    if (match) count++;
+  }
+  document.getElementById('event-count').textContent = count;
+  document.getElementById('no-match').hidden = count > 0;
+}
+searchBox.addEventListener('input',filterRows);
+typeBox.addEventListener('change',filterRows);
+filterRows();
+</script>
+{% endif %}
+{% endblock %}
