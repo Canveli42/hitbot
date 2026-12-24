@@ -1,197 +1,47 @@
-{% extends "base.html" %}
-{% macro number(name,title,low,high,unit="",hint="") %}
-<label>
-  <span>{{ title }}</span>
-  <span class="unit">
-    <input name="{{ name }}" type="number" inputmode="numeric" min="{{ low }}" {% if high is not none %}max="{{ high }}"{% endif %} step="1" value="{{ vals[name] }}" required>
-    {% if unit %}<span>{{ unit }}</span>{% endif %}
-  </span>
-  <small>{% if high is not none %}{{ low }}–{{ high }}{% else %}En az {{ low }}{% endif %}{% if hint %} · {{ hint }}{% endif %}</small>
-</label>
-{% endmacro %}
-{% macro choice(name,title,off,on) %}
-<label>
-  <span>{{ title }}</span>
-  <select name="{{ name }}" required>
-    <option value="0"{% if not vals[name] %} selected{% endif %}>{{ off }}</option>
-    <option value="1"{% if vals[name] %} selected{% endif %}>{{ on }}</option>
-  </select>
-</label>
-{% endmacro %}
-{% block styles %}
-<style>
-.preferences{display:grid;gap:18px}
-.preferences .card{margin:0}
-.preferences h2{display:flex;align-items:center;gap:10px}
-.preferences h2 .icon{color:var(--accent);width:20px;height:20px}
-.preferences p{font-size:13px;color:var(--muted);margin:8px 0 16px}
-.preferences .fields{grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
-.preferences .pair{grid-template-columns:repeat(2,minmax(0,1fr))}
-.preferences label{grid-template-columns:minmax(0,1fr);min-width:0;font-weight:550;font-size:13px}
-.preferences small{font-size:12px;font-weight:400}
-.preferences input,.preferences select{height:44px;width:100%;font-size:15px}
-.preferences .unit{position:relative}
-.preferences .unit span{position:absolute;top:50%;right:15px;transform:translateY(-50%);color:var(--muted);font-weight:400;pointer-events:none}
-.preferences .unit:has(span) input{padding-right:58px}
-.preferences .hint{border-top:1px solid var(--edge);padding-top:14px;margin:17px 0 0}
-.preferences .hint strong{color:var(--text)}
-.preferences .note{background:#182735;border-radius:10px;padding:12px 16px;margin:17px 0 0;color:#c3d5e5}
-.preferences .times{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:3px;margin:20px 0 8px}
-.preferences .times span{height:16px;background:#284458;border-radius:3px}
-.preferences .times .quiet{background:repeating-linear-gradient(-45deg,#3b4356 0 3px,#252f41 3px 6px)}
-.preferences .times .start{outline:2px solid var(--accent);outline-offset:1px}
-.preferences .time-caption{font-size:12px;color:var(--muted);gap:6px 18px}
-.preferences .time-caption span:first-child{color:var(--accent)}
-.pref-footer{position:sticky;bottom:12px;z-index:1;padding:14px 18px;background:#152130;border:1px solid #35495e;border-radius:13px;box-shadow:0 12px 27px #05080c77}
-.pref-footer small{font-size:12px}
-.preferences :is(input,select,button){scroll-margin-bottom:120px}
-.notice{margin:0 0 16px;padding:12px 16px;border-radius:10px}
-.notice.ok{background:#12332c}.notice.error{background:#41212a}
-@media(max-width:780px),(min-width:961px) and (max-width:1000px){
-  .preferences .fields{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .preferences .wide{grid-column:1/-1}
-}
-@media(max-width:540px){
-  .preferences .fields{grid-template-columns:minmax(0,1fr);gap:14px}
-  .preferences input,.preferences select{font-size:16px}
-  .pref-footer{padding:10px;bottom:6px}
-  .pref-footer button{flex:1}
-  .pref-footer small{display:none}
-}
-</style>
-{% endblock %}
-{% block body %}
-<div class="row between page-heading">
-  <h1>Ayarlar</h1>
-  <span class="badge status {{ 'ok' if vals.engine_enabled else '' }}">Otomatik takip {{ 'açık' if vals.engine_enabled else 'kapalı' }}</span>
-</div>
-{% set notice = request.query_params.get('notice') %}
-{% if notice == 'saved' %}
-  <p class="notice ok" role="status">{{ icon('tick') }} Ayarlar kaydedildi.</p>
-{% elif notice == 'invalid' %}
-  <p class="notice error" role="alert">Ayarlar kaydedilemedi. Sayısal sınırları, saatleri ve bağlantı seçimini kontrol et. Aşağıda kayıtlı değerler gösteriliyor.</p>
-{% endif %}
-<form id="preferences" class="preferences" method="post" action="/settings/save">
-  <section class="card">
-    <h2>{{ icon('/runs') }} Arama sınırları</h2>
-    <p>Oturumlar aynı tarayıcıyı paylaşır. CPU ve bellek sınırlarını Docker Compose dosyasından değiştirebilirsin. Eşzamanlı arama sayısını sen belirlersin. Yüksek değerler tarayıcının belleğini tüketebilir.</p>
-    <div class="fields">
-      {{ number('max_concurrency','Eşzamanlı oturum',1,none,'','Aynı anda çalışan aramalar') }}
-      {{ number('default_daily_cap','Kelime başına günlük sınır',1,none,'','Her kelime için arama sayısı') }}
-      {{ number('manual_limit','Manuel arama sınırı',1,none,'','Tek seferde kuyruğa eklenebilecek arama sayısı') }}
-    </div>
-    <p class="note">Başlatılmış bir manuel arama grubu, tamamlanana kadar önceki sınırları kullanır. CAPTCHA çıkarsa kuyruk durur. Sistem doğrulamayı otomatik olarak geçmeye çalışmaz.</p>
-  </section>
-  <section class="card">
-    <div class="row between"><h2>{{ icon('/plans') }} Zamanlama</h2><span class="badge">{{ timezone }}</span></div>
-    <p>Sessiz saatler yalnızca otomatik aramaları duraklatır. Bu aralığı kapatmak için başlangıç ve bitişi aynı saate ayarla.</p>
-    <div class="fields pair" style="margin-bottom:18px">
-      {{ choice('engine_enabled','Otomatik takip','Kapalı','Açık') }}
-      {{ number('interval_s','Otomatik arama grupları arasındaki süre',1,none,'sn') }}
-    </div>
-    <div class="fields">
-      {{ number('plan_hour','Günlük plan saati',0,23) }}
-      {{ number('quiet_start','Sessiz saat başlangıcı',0,23) }}
-      {{ number('quiet_end','Sessiz saat bitişi',0,23) }}
-    </div>
-    <div id="schedule" hidden>
-      <div class="times" aria-hidden="true">{% for hour in range(24) %}<span title="{{ '%02d'|format(hour) }}.00"></span>{% endfor %}</div>
-      <div class="row between time-caption" aria-live="polite"><span id="plan-text"></span><span id="quiet-text"></span></div>
-    </div>
-  </section>
-  <section class="card">
-    <h2>{{ icon('search') }} Tarayıcı ve arama</h2>
-    <div class="fields">
-      {{ number('session_timeout_s','Oturum zaman aşımı',1,none,'sn') }}
-      {{ number('mobile_ratio','Mobil arama oranı',0,100,'%','Kalan aramalar masaüstünde') }}
-      {{ choice('block_assets','Görsel, yazı tipi ve medya','Yükle','Engelle') }}
-    </div>
-    <p class="hint">Ülke ve dil yalnızca yeni eklenen anahtar kelimelere uygulanır. İki harfli kodları kullan.</p>
-    <div class="fields pair" style="margin-top:14px">
-      {% for key,label,example in [('country','Varsayılan ülke','tr, de, us'),('lang','Varsayılan dil','tr, de, en')] %}
-      <label>
-        <span>{{ label }}</span>
-        <input type="text" name="{{ key }}" value="{{ vals[key] }}" minlength="2" maxlength="2" pattern="[a-zA-Z]{2}" spellcheck="false" autocapitalize="none" required>
-        <small>Örnek kodlar · {{ example }}</small>
-      </label>
-      {% endfor %}
-    </div>
-  </section>
-  <section class="card">
-    <h2>{{ icon('/sites') }} Site içinde gezinme</h2>
-    <p>Hedef site arama sonuçlarında bulunduğunda eşleşen sayfa açılır. Sonraki sayfalar için yalnızca aynı sitenin HTML bağlantıları izlenir. Sonuç bulunamazsa veya CAPTCHA çıkarsa otomatik gezinme başlamaz.</p>
-    <div class="fields">
-      {{ choice('browse_enabled','Sonuçtan siteye geçiş','Kapalı','Açık') }}
-      {{ number('browse_pages','En fazla sayfa',1,none,'','İlk açılan sayfa dahil') }}
-      {{ number('browse_wait_s','Sayfalar arası bekleme',0,none,'sn') }}
-    </div>
-    <p class="hint">Oturum zaman aşımı arama, gezinme ve bekleme sürelerinin toplamına uygulanır. Süre dolarsa sayfa sınırına ulaşılmadan oturum sona erer.</p>
-  </section>
-  <section class="card">
-    <div class="row between"><h2>{{ icon('/proxies') }} Bağlantı</h2><a class="action" href="/proxies">Proxy yönetimi {{ icon('arrow') }}</a></div>
-    <p>Aramalar için doğrudan bağlantıyı veya sağlık kontrolünden geçmiş aktif bir proxy’yi seç.</p>
-    {% set missing = vals.proxy_id and vals.proxy_id not in proxies|map(attribute='id')|list %}
-    <div class="fields">
-      <label class="wide">
-        <span>Arama bağlantısı</span>
-        <select name="proxy_id" required>
-          {% if missing %}<option value="" disabled selected>Yeni bağlantı seç</option>{% endif %}
-          <option value="0"{% if vals.proxy_id == 0 %} selected{% endif %}>Doğrudan bağlantı</option>
-          {% for proxy in proxies %}
-          <option value="{{ proxy.id }}"{% if vals.proxy_id == proxy.id %} selected{% endif %}>{{ proxy.masked }}</option>
-          {% endfor %}
-        </select>
-        {% if missing %}<small class="warn">Kayıtlı proxy kullanılamıyor. Kaydetmeden önce yeni bir bağlantı seç.</small>{% endif %}
-      </label>
-      {{ number('proxy_batch','Kontrol edilecek proxy sayısı',1,none,'','Her kontrol grubundaki adres sayısı') }}
-      {{ number('proxy_checks','Eşzamanlı proxy kontrolü',1,none) }}
-      {{ number('proxy_timeout_s','Proxy kontrolü zaman aşımı',1,none,'sn') }}
-    </div>
-  </section>
-  <section class="card">
-    <h2>{{ icon('lock') }} Panel erişimi</h2>
-    <div class="fields pair">
-      {{ number('login_hours','Girişin geçerli kalacağı süre',1,none,'saat','Yalnızca yeni panel girişleri için') }}
-    </div>
-  </section>
-  <div class="row between pref-footer">
-    <small id="edits" role="status">Değişiklikler kaydedildiğinde uygulanır.</small>
-    <button type="submit">{{ icon('tick') }} Ayarları kaydet</button>
-  </div>
+{% extends "base.html" %}{% block body %}
+{% set notes = {'saved':'Ayarlar kaydedildi.','invalid':'Geçersiz değer.','wrong':'Mevcut şifre hatalı.','retry':'Şifre kurallara uymuyor.'} %}
+{% if request.query_params.get('notice') %}<div class="card"><strong>{{ notes.get(request.query_params.get('notice'),'Tamam') }}</strong></div>{% endif %}
+
+<div class="page-heading"><h1>Ayarlar</h1>
+<p class="muted">Motor açma kapama panelde. Buradaki değerler trafik davranışını belirler.</p></div>
+
+<form method="post" action="/settings/save">
+<div class="card"><h2>Zamanlama</h2>
+<div class="fields">
+  <label>Sessiz saat başlangıç<input name="quiet_start" type="number" min="0" max="23" value="{{ vals.quiet_start }}"></label>
+  <label>Sessiz saat bitiş<input name="quiet_end" type="number" min="0" max="23" value="{{ vals.quiet_end }}"></label>
+  <label>Eşzamanlı oturum<input name="max_concurrency" type="number" min="1" max="6" value="{{ vals.max_concurrency }}"></label>
+  <label>Sayfa başına gezinme<input name="browse_pages" type="number" min="1" max="8" value="{{ vals.browse_pages }}"></label>
+</div></div>
+
+<div class="card"><h2>Hacim</h2>
+<div class="fields">
+  <label>Kelime başına günlük tavan<input name="default_daily_cap" type="number" min="1" value="{{ vals.default_daily_cap }}"></label>
+  <label>Hafta sonu katsayısı (%)<input name="weekend_factor" type="number" min="30" max="150" value="{{ vals.weekend_factor }}"></label>
+  <label>Mobil oranı (%)<input name="mobile_ratio" type="number" min="0" max="100" value="{{ vals.mobile_ratio }}"></label>
+  <label>Trafik eğrisi
+    <select name="curve">
+      <option value="consumer" {{ "selected" if vals.curve=="consumer" }}>tüketici (akşam yoğun)</option>
+      <option value="b2b" {{ "selected" if vals.curve=="b2b" }}>kurumsal (gündüz yoğun)</option>
+      <option value="flat" {{ "selected" if vals.curve=="flat" }}>düz</option>
+    </select>
+  </label>
+</div></div>
+
+<div class="card"><h2>Arama</h2>
+<div class="fields">
+  <label>Ülke<input name="country" maxlength="2" value="{{ vals.country }}"></label>
+  <label>Dil<input name="lang" maxlength="2" value="{{ vals.lang }}"></label>
+</div></div>
+
+<div class="row"><button>Kaydet</button></div>
 </form>
-<section class="card" id="password">
-  <h2>Şifre değiştir</h2>
-  <p class="muted">Yeni şifren en az 12 karakter olmalı. Kaydettiğinde tüm oturumlar kapanır.</p>
-  {% if notice in ['wrong','retry'] %}<p class="error" role="alert">{{ 'Mevcut şifre hatalı.' if notice=='wrong' else 'Yeni şifre farklı olmalı ve iki alanda eşleşmeli.' }}</p>{% endif %}
-  <form method="post" action="/settings/password">
-    <div class="fields">
-      <label>Mevcut şifre<input name="current_password" type="password" required autocomplete="current-password"></label>
-      <label>Yeni şifre<input name="new_password" type="password" required autocomplete="new-password" minlength="12" maxlength="256"></label>
-      <label>Yeni şifre tekrar<input name="repeat_password" type="password" required autocomplete="new-password" minlength="12" maxlength="256"></label>
-    </div>
-    <button class="secondary" style="margin-top:16px">Şifreyi değiştir</button>
-  </form>
-</section>
-<script>
-const configForm = document.getElementById('preferences');
-const hours = document.querySelectorAll('#schedule .times span');
-const hourLabel = hour => String(hour).padStart(2, '0') + '.00';
-function updateSchedule() {
-  const [plan, start, end] = ['plan_hour','quiet_start','quiet_end'].map(key => configForm.elements[key].valueAsNumber);
-  const schedule = document.getElementById('schedule');
-  schedule.hidden = ![plan, start, end].every(h => Number.isInteger(h) && h >= 0 && h <= 23);
-  if (schedule.hidden) return;
-  hours.forEach((el, h) => {
-    el.classList.toggle('start', h === plan);
-    el.classList.toggle('quiet', start <= end ? h >= start && h < end : h >= start || h < end);
-  });
-  document.getElementById('plan-text').textContent = 'Günlük plan · ' + hourLabel(plan);
-  document.getElementById('quiet-text').textContent = start === end ? 'Sessiz saatler kapalı' : 'Sessiz saatler · ' + hourLabel(start) + ' – ' + hourLabel(end);
-}
-configForm.addEventListener('input', () => {
-  document.getElementById('edits').textContent = 'Kaydedilmemiş değişiklikler var.';
-  updateSchedule();
-});
-updateSchedule();
-</script>
+
+<div class="card" style="margin-top:18px"><h2>Şifre değiştir</h2>
+<form method="post" action="/settings/password" class="fields">
+  <label>Mevcut şifre<input type="password" name="current" required></label>
+  <label>Yeni şifre (12+)<input type="password" name="new" required></label>
+  <label>Yeni şifre tekrar<input type="password" name="repeat" required></label>
+  <label>&nbsp;<button class="secondary">Değiştir</button></label>
+</form></div>
 {% endblock %}
