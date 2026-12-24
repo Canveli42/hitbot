@@ -1,6 +1,7 @@
 from .paging import window, nav, SIZE
 import asyncio
 import time
+from collections import Counter
 
 import httpx
 from fastapi import APIRouter, Depends, Form, Request
@@ -72,19 +73,21 @@ def delete(proxy_id: int, _: str = Depends(require_auth)):
     return RedirectResponse("/proxies", status_code=303)
 
 
-async def _check_one(client, proxy_id: int, url: str, timeout: int):
+async def _check_one(proxy_id: int, url: str, timeout: int):
     t0 = time.perf_counter()
     try:
-        r = await client.get(CHECK_URL, proxy=url, timeout=timeout)
-        return proxy_id, r.status_code == 200, int((time.perf_counter() - t0) * 1000)
-    except Exception:
-        return proxy_id, False, int((time.perf_counter() - t0) * 1000)
+        async with httpx.AsyncClient(proxy=url, timeout=timeout, trust_env=False,
+                                     follow_redirects=True) as client:
+            r = await client.get(CHECK_URL)
+        return proxy_id, r.status_code == 200, int((time.perf_counter() - t0) * 1000), ""
+    except Exception as exc:
+        return proxy_id, False, int((time.perf_counter() - t0) * 1000), type(exc).__name__
 
 
 async def _run_check() -> None:
     batch = _num("proxy_batch", 200)
-    checks = _num("proxy_checks", 5)
-    timeout = _num("proxy_timeout_s", 15)
+    checks = _num("proxy_checks", 4)
+    timeout = _num("proxy_timeout_s", 20)
 
     with get_db() as c:
         rows = c.execute(
@@ -95,20 +98,23 @@ async def _run_check() -> None:
         return
 
     sem = asyncio.Semaphore(checks)
-    async with httpx.AsyncClient(follow_redirects=True, trust_env=False) as client:
-        async def guarded(pid: int, url: str):
-            async with sem:
-                return await _check_one(client, pid, url, timeout)
-        results = await asyncio.gather(*(guarded(r["id"], r["url"]) for r in rows))
 
-    okc = sum(1 for _, ok, _ in results if ok)
+    async def guarded(pid: int, url: str):
+        async with sem:
+            return await _check_one(pid, url, timeout)
+
+    results = await asyncio.gather(*(guarded(r["id"], r["url"]) for r in rows))
+
+    okc = sum(1 for _, ok, _, _ in results if ok)
+    errors = Counter(err for _, ok, _, err in results if not ok and err)
     with tx() as c:
-        for pid, ok, ms in results:
+        for pid, ok, ms, _ in results:
             if ok:
                 proxy_pool.mark_ok(c, pid, ms)
             else:
                 proxy_pool.mark_fail(c, pid)
-    log("info", f"proxy kontrolü: {okc}/{len(results)} sağlam", "proxies")
+    detail = (" · " + ", ".join(f"{k}:{v}" for k, v in errors.most_common(4))) if errors else ""
+    log("info", f"proxy kontrolü: {okc}/{len(results)} sağlam{detail}", "proxies")
 
 
 _check_task: asyncio.Task | None = None
