@@ -98,8 +98,10 @@ async def batch(opts, manual=False, matched=None):
     skipped = []
     try:
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=True, timeout=30000,
-                                               args=["--disable-blink-features=AutomationControlled"])
+            browser = await pw.chromium.launch(
+                headless=False, timeout=45000,
+                args=["--headless=new", "--disable-blink-features=AutomationControlled",
+                      "--no-sandbox", "--disable-dev-shm-usage", "--disable-quic"])
             try:
                 if matched:
                     await process(browser, matched, opts)
