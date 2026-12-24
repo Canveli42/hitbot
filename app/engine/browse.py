@@ -32,13 +32,16 @@ async def visit(context, row, opts, progress, rank):
     page = await context.new_page()
     try:
         await context.route("**/*", block_heavy)
-        if progress.get("url") and not progress.get("clicked"):
-            await page.goto(progress["url"], wait_until="domcontentloaded", timeout=60000)
+        if not progress.get("url"):
+            return "site-error"
+        await page.goto(progress["url"], wait_until="domcontentloaded", timeout=60000)
+
         if random.random() < behavior.bounce_chance(rank or 5):
             await behavior.scroll(page, random.uniform(0.05, 0.25))
             await asyncio.sleep(behavior.dwell(behavior.FIRST) * 0.5)
             progress["visited"].append(urlsplit(page.url).path or "/")
             return "visited"
+
         for i in range(opts["browse_pages"]):
             if i:
                 await asyncio.sleep(behavior.dwell(behavior.NEXT))
