@@ -18,7 +18,8 @@ STATUS = {
 }
 CAPTCHA_TEXT = ("unusual traffic", "olağan dışı trafik", "olağandışı trafik",
                 "robot olmadığınızı doğrulayın")
-SELECTOR = "#rso a:has(h3), #search a:has(h3)"
+EMPTY_TEXT = ("sonuç bulunamadı", "did not match any documents", "hiçbir belge")
+SELECTOR = "a:has(h3)"
 RETRY = ("captcha", "limited", "unreadable", "consent", "timeout")
 SCAN = 35
 
@@ -45,7 +46,7 @@ def unwrap(href):
     if not href:
         return None
     u = urlsplit(href)
-    if u.netloc.endswith("google.com") and u.path == "/url":
+    if "google" in u.netloc and u.path == "/url":
         q = parse_qs(u.query)
         return (q.get("q") or q.get("url") or [""])[0] or None
     return href
@@ -75,7 +76,7 @@ async def _consent(page):
 async def _classify(page, domain):
     url = urlsplit(page.url)
     try:
-        text = (await page.inner_text("body"))[:1500].lower()
+        text = (await page.inner_text("body"))[:2000].lower()
     except Exception:
         text = ""
     if "/sorry/" in url.path or any(s in text for s in CAPTCHA_TEXT):
@@ -86,18 +87,19 @@ async def _classify(page, domain):
     anchors = page.locator(SELECTOR)
     try:
         await page.wait_for_selector(SELECTOR, state="attached", timeout=15000)
-        await page.wait_for_timeout(800)
-        total = await anchors.count()
     except Exception:
-        return "unreadable", None, None, None
+        return ("not-found" if any(s in text for s in EMPTY_TEXT) else "unreadable",
+                None, None, None)
 
+    await page.wait_for_timeout(800)
+    total = await anchors.count()
     target = behavior.registrable(domain)
     rank = 0
     for i in range(min(total, SCAN)):
         href = unwrap(await anchors.nth(i).get_attribute("href"))
         if not href or not href.startswith("http"):
             continue
-        if "google." in urlsplit(href).netloc:
+        if "google" in urlsplit(href).netloc.lower():
             continue
         rank += 1
         if behavior.registrable(href) == target:
