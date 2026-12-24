@@ -19,7 +19,6 @@ STATUS = {
 CAPTCHA_TEXT = ("unusual traffic", "olağan dışı trafik", "olağandışı trafik",
                 "robot olmadığınızı doğrulayın")
 EMPTY_TEXT = ("sonuç bulunamadı", "did not match any documents", "hiçbir belge")
-RETRY = ("captcha", "limited", "unreadable", "consent", "timeout")
 SCAN = 35
 
 def normalize_url(raw):
@@ -210,10 +209,13 @@ async def run_session(browser, row, opts):
         last = (code, rank, url, pages, pid)
         if code in ("ok", "visited", "end-links", "not-found"):
             return last
-        if code in RETRY:
+        if code in ("captcha", "limited"):
             with tx() as c:
-                proxy_pool.mark_fail(c, pid, 25)
+                proxy_pool.mark_fail(c, pid, 5)
             await asyncio.sleep(random.uniform(3, 8))
+            continue
+        if code in ("unreadable", "consent", "timeout"):
+            await asyncio.sleep(random.uniform(2, 5))
             continue
         return last
     return last
