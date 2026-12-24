@@ -20,6 +20,7 @@ CAPTCHA_TEXT = ("unusual traffic", "olağan dışı trafik", "olağandışı tra
                 "robot olmadığınızı doğrulayın")
 SELECTOR = "#rso a:has(h3), #search a:has(h3)"
 RETRY = ("captcha", "limited", "unreadable", "consent", "timeout")
+SCAN = 35
 
 def normalize_url(raw):
     raw = (raw or "").strip()
@@ -38,7 +39,7 @@ def normalize_url(raw):
 
 def search_url(query, country="tr", lang="tr"):
     return "https://www.google.com/search?" + urlencode(
-        {"q": query, "hl": lang, "gl": country, "num": 20, "pws": 0})
+        {"q": query, "hl": lang, "gl": country, "num": 30, "pws": 0})
 
 def unwrap(href):
     if not href:
@@ -92,7 +93,7 @@ async def _classify(page, domain):
 
     target = behavior.registrable(domain)
     rank = 0
-    for i in range(min(total, 40)):
+    for i in range(min(total, SCAN)):
         href = unwrap(await anchors.nth(i).get_attribute("href"))
         if not href or not href.startswith("http"):
             continue
