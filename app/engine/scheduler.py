@@ -82,12 +82,16 @@ async def process(browser, row, opts):
             with tx() as c:
                 c.executemany("INSERT OR REPLACE INTO run_pages(run_id,step,path) VALUES(?,?,?)",
                               [(row["run_id"], i, p) for i, p in enumerate(paths, 1)])
+        except Exception as exc:
+            log("error", f"run_pages yazılamadı · {type(exc).__name__}: {exc}", "arama")
+        try:
+            with tx() as c:
                 c.execute("UPDATE runs SET ended_at=datetime('now'),dwell_s=?,captcha=?,pages=?,"
                           "found_rank=?,result_url=?,proxy_id=?,result=? WHERE id=?",
                           (round(time.monotonic() - start, 1), int(code in ("captcha", "site-captcha")),
                            len(paths), rank, url, pid, code, row["run_id"]))
         except Exception as exc:
-            log("error", "kayıt yazılamadı · " + type(exc).__name__, "arama")
+            log("error", f"run yazılamadı · {type(exc).__name__}: {exc}", "arama")
         log("info" if code in GOOD else "warn",
             f"{row['domain']} · {row['query']} · {session.STATUS.get(code, code)}", "arama")
     return code
