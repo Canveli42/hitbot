@@ -1,32 +1,30 @@
 from __future__ import annotations
-import asyncio
-import logging
+import asyncio, logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import Depends, FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from .config import settings
-from .db import get_db, init_db, log
-from .engine import scheduler,planner
+from .db import get_db, init_db, log, tx
+from .engine import planner, scheduler
 from .routers import events, keywords, plans, proxies, runs, settings as settings_router, sites
-from .security import COOKIE_NAME, client_ip, create_auth_session, ensure_admin, require_auth, revoke_auth_session, verify_admin_password
+from .security import (COOKIE_NAME, client_ip, create_auth_session, ensure_admin,
+                       require_auth, revoke_auth_session, verify_admin_password)
 
 log_ = logging.getLogger("hitbot")
 templates = Jinja2Templates(directory=str(Path(__file__).with_name("templates")))
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    settings.ensure_dirs(); init_db()
-    ensure_admin()
-    scheduler.recover()
+    settings.ensure_dirs(); init_db(); ensure_admin(); scheduler.recover()
     log("info", "Panel başlatıldı", "main")
     task = asyncio.create_task(scheduler.loop())
     try:
         yield
     finally:
         task.cancel()
-        await asyncio.gather(task,return_exceptions=True)
+        await asyncio.gather(task, return_exceptions=True)
 
 app = FastAPI(title="Hitbot", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(sites.router)
@@ -38,12 +36,12 @@ app.include_router(events.router)
 app.include_router(settings_router.router)
 
 @app.middleware("http")
-async def ip_guard(request: Request, call_next):
-    if request.method=="POST":
-        origin=request.headers.get("origin")
-        if (request.headers.get("sec-fetch-site") in ("cross-site","same-site") or
-            (origin and origin not in settings.allowed_origins)):
-            return PlainTextResponse("İstek reddedildi",status_code=403)
+async def guard(request: Request, call_next):
+    if request.method == "POST":
+        origin = request.headers.get("origin")
+        if (request.headers.get("sec-fetch-site") in ("cross-site", "same-site")
+                or (origin and origin not in settings.allowed_origins)):
+            return PlainTextResponse("İstek reddedildi", status_code=403)
     if settings.ip_allowlist and request.url.path != "/healthz":
         if client_ip(request) not in settings.ip_allowlist:
             return PlainTextResponse("IP izinli değil", status_code=403)
@@ -63,12 +61,14 @@ def login_form(request: Request):
 def login_submit(request: Request, username: str = Form(""), password: str = Form("")):
     if not verify_admin_password(password) or username != settings.admin_username:
         log("warn", f"başarısız giriş ({client_ip(request)})", "auth")
-        return templates.TemplateResponse("login.html", {"request": request, "error": "Kullanıcı adı veya şifre hatalı."}, status_code=401)
+        return templates.TemplateResponse("login.html",
+            {"request": request, "error": "Kullanıcı adı veya şifre hatalı."}, status_code=401)
     with get_db() as c:
-        ttl=planner.read(c)['login_hours']
-    t = create_auth_session(client_ip(request), request.headers.get("user-agent", ""),ttl)
+        ttl = planner.read(c)["login_hours"]
+    t = create_auth_session(client_ip(request), request.headers.get("user-agent", ""), ttl)
     resp = RedirectResponse("/panel", status_code=303)
-    resp.set_cookie(COOKIE_NAME, t, httponly=True, samesite="lax", secure=settings.secure_cookies, max_age=ttl*3600, path="/")
+    resp.set_cookie(COOKIE_NAME, t, httponly=True, samesite="lax",
+                    secure=settings.secure_cookies, max_age=ttl * 3600, path="/")
     return resp
 
 @app.post("/logout")
@@ -78,16 +78,42 @@ def logout(token: str = Depends(require_auth)):
     resp.delete_cookie(COOKIE_NAME, path="/")
     return resp
 
+@app.post("/engine/toggle")
+def engine_toggle():
+    with tx() as c:
+        cur = c.execute("SELECT value FROM settings WHERE key='engine_enabled'").fetchone()
+        new = "0" if cur and cur["value"] == "1" else "1"
+        c.execute("INSERT INTO settings(key,value) VALUES('engine_enabled',?) "
+                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (new,))
+    log("info", "Motor " + ("açıldı" if new == "1" else "kapatıldı"), "panel")
+    return RedirectResponse("/panel", status_code=303)
+
+@app.post("/engine/run")
+async def engine_run():
+    return RedirectResponse("/runs?notice=" + scheduler.start(), status_code=303)
+
+@app.post("/engine/stop")
+async def engine_stop():
+    with tx() as c:
+        c.execute("INSERT INTO settings(key,value) VALUES('engine_enabled','0') "
+                  "ON CONFLICT(key) DO UPDATE SET value='0'")
+    await scheduler.stop()
+    return RedirectResponse("/runs?notice=stopped", status_code=303)
+
 @app.get("/panel", response_class=HTMLResponse)
 def panel(request: Request, _: str = Depends(require_auth)):
     with get_db() as c:
-        total,sent=planner.total(c,planner.now().date().isoformat())
-        s = {
+        planned, sent = planner.total(c, planner.now().date().isoformat())
+        stats = {
             "sites": c.execute("SELECT COUNT(*) FROM sites WHERE active=1").fetchone()[0],
-            "keywords": c.execute("SELECT COUNT(*) FROM keywords k JOIN sites s ON s.id=k.site_id WHERE k.active=1 AND s.active=1").fetchone()[0],
-            "proxies": c.execute("SELECT COUNT(*) FROM proxies WHERE active=1").fetchone()[0],
-            "enabled":bool(planner.read(c)['engine_enabled']), "planned":total,"sent":sent, **runs.summary(c),
+            "keywords": c.execute("SELECT COUNT(*) FROM keywords k JOIN sites s ON s.id=k.site_id "
+                                  "WHERE k.active=1 AND s.active=1").fetchone()[0],
+            "proxies": c.execute("SELECT COUNT(*) FROM proxies WHERE active=1 AND health='ok'").fetchone()[0],
+            "enabled": bool(planner.read(c)["engine_enabled"]),
+            "planned": planned, "sent": sent, **runs.summary(c),
         }
-        recent=runs.recent(c,6)
-        ev=[dict(e,ts=planner.local_stamp(e['ts'])) for e in c.execute("SELECT ts,level,message FROM events ORDER BY id DESC LIMIT 5")]
-    return templates.TemplateResponse("panel.html",dict(request=request,stats=s,events=ev,recent=recent))
+        recent = runs.recent(c, 8)
+        ev = [dict(e, ts=planner.local_stamp(e["ts"])) for e in
+              c.execute("SELECT ts,level,message FROM events ORDER BY id DESC LIMIT 6")]
+    return templates.TemplateResponse("panel.html",
+        dict(request=request, stats=stats, events=ev, recent=recent))
