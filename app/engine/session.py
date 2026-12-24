@@ -1,124 +1,200 @@
-"""Find the ranked result and optionally check its internal links."""
+"""Tek oturum: proxy seç, profil yükle, ara, tıkla, gez."""
 import asyncio
 import random
 import re
-from urllib.parse import urlsplit, parse_qs, urlencode, urljoin
-from . import browse
+from urllib.parse import urlsplit, unquote, urlencode, parse_qs
+
 from playwright.async_api import TimeoutError as BrowserTimeout
 
+from ..db import log, tx
+from . import behavior, browse, fingerprint, profiles, proxy_pool
+
 STATUS = {
-    'visited':'Gezinme tamamlandı','end-links':'Yeni bağlantı yok',
-    'blocked':'Uygun olmayan adres','site-captcha':'Site doğrulama istedi',
-    'site-limited':'Site erişimi sınırladı','site-error':'Sayfa açılamadı',
-    'site-timeout':'Gezinme süresi doldu','non-html':'Sayfa okunamadı',
-    'ok': 'Bulundu', 'not-found': 'İlk sayfada yok', 'captcha': 'Doğrulama gerekiyor',
-    'consent': 'Onay ekranı', 'timeout': 'Süre doldu', 'unreadable': 'Sonuçlar okunamadı',
-    'limited': 'İstek sınırı', 'error': 'Bağlantı hatası', 'running': 'Aranıyor',
-    'stopped': 'Yarıda kaldı', 'manual':'Elle doğrulandı','manual-miss':'Elle kontrol · yok',
+    "ok": "Bulundu", "not-found": "İlk sayfada yok", "captcha": "Doğrulama",
+    "consent": "Onay ekranı", "timeout": "Süre doldu", "unreadable": "Okunamadı",
+    "limited": "Sınırlama", "error": "Bağlantı hatası", "visited": "Gezindi",
+    "end-links": "Yeni bağlantı yok", "site-captcha": "Site doğrulama",
+    "site-limited": "Site sınırladı", "site-error": "Sayfa açılamadı",
+    "site-timeout": "Gezinme süresi", "stopped": "Yarıda kaldı",
+    "no-proxy": "Proxy yok", "running": "Çalışıyor", "manual": "Elle doğrulandı",
 }
 
+CAPTCHA_TEXT = ("unusual traffic", "olağan dışı trafik", "olağandışı trafik",
+                "robot olmadığınızı doğrulayın")
+SELECTOR = "#rso a:has(h3), #search a:has(h3)"
+
+
 def normalize_url(raw):
-    raw = raw.strip()
-    if not raw or any(c.isspace() or ord(c)<32 or c=='\\' for c in raw):
-        raise ValueError('domain')
-    parsed = urlsplit(raw if '://' in raw else 'https://' + raw)
-    if (parsed.scheme not in ('http','https') or parsed.username is not None
-            or parsed.port not in (None,80,443) or not parsed.hostname):
-        raise ValueError('domain')
-    host = parsed.hostname.rstrip('.').lower().encode('idna').decode().removeprefix('www.')
-    labels = host.split('.')
-    if len(host)>253 or len(labels)<2 or labels[-1].isdigit() or len(labels[-1])<2 or not all(
-            re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', x) for x in labels):
-        raise ValueError('domain')
+    raw = (raw or "").strip()
+    if not raw or any(c.isspace() or ord(c) < 32 or c == "\\" for c in raw):
+        raise ValueError("domain")
+    parsed = urlsplit(raw if "://" in raw else "https://" + raw)
+    if (parsed.scheme not in ("http", "https") or parsed.username is not None
+            or parsed.port not in (None, 80, 443) or not parsed.hostname):
+        raise ValueError("domain")
+    host = parsed.hostname.rstrip(".").lower().encode("idna").decode().removeprefix("www.")
+    labels = host.split(".")
+    if (len(host) > 253 or len(labels) < 2 or labels[-1].isdigit() or len(labels[-1]) < 2
+            or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", x) for x in labels)):
+        raise ValueError("domain")
     return host
 
-def search_url(query, country='tr', lang='tr'):
-    return 'https://www.google.com/search?' + urlencode({'q':query, 'hl':lang, 'gl':country})
 
-def result_links(links, domain):
-    target = normalize_url(domain)
-    seen = set()
-    for href in links:
+def search_url(query, country="tr", lang="tr"):
+    return "https://www.google.com/search?" + urlencode(
+        {"q": query, "hl": lang, "gl": country, "num": 20, "pws": 0})
+
+
+def unwrap(href):
+    if not href:
+        return None
+    u = urlsplit(href)
+    if u.netloc.endswith("google.com") and u.path == "/url":
+        q = parse_qs(u.query)
+        return (q.get("q") or q.get("url") or [""])[0] or None
+    return href
+
+
+def pw_proxy(url):
+    u = urlsplit(url)
+    if not u.hostname or not u.port:
+        return None
+    p = {"server": f"{u.scheme}://{u.hostname}:{u.port}"}
+    if u.username:
+        p["username"] = unquote(u.username)
+        p["password"] = unquote(u.password or "")
+    return p
+
+
+async def _consent(page):
+    for sel in ("button#L2AGLb", 'button:has-text("Tümünü kabul et")',
+                'button:has-text("Accept all")', 'button:has-text("Kabul et")'):
         try:
-            raw = urljoin('https://www.google.com/', href)
-            link = urlsplit(raw)
-            if link.hostname in ('www.google.com','google.com') and link.path == '/url':
-                args = parse_qs(link.query)
-                raw = (args.get('q') or args.get('url') or [''])[0]
-                link = urlsplit(raw)
-            if link.scheme not in ('https','http') or not link.hostname:
-                continue
-            host = normalize_url(raw)
-        except ValueError:
+            b = page.locator(sel).first
+            if await b.count() and await b.is_visible():
+                await b.click(timeout=3000)
+                await page.wait_for_load_state("domcontentloaded")
+                return
+        except Exception:
             continue
-        if host=='google.com' or host.endswith('.google.com'):
-            continue
-        seen.add(raw.split('#',1)[0])
-        if host==target or host.endswith('.'+target):
-            return 'ok',len(seen),raw
-    return ('not-found' if seen else 'unreadable'),None,None
 
-async def extract(page, domain, status=200):
+
+async def _classify(page, domain):
     url = urlsplit(page.url)
-    text = (await page.locator("body").inner_text(timeout=6000))[:1800].lower()
-    if '/sorry/' in url.path or any(s in text for s in ('our systems have detected unusual traffic','olağan dışı trafik','olağandışı trafik','robot olmadığınızı doğrulayın')) or await page.locator('form#captcha-form, .g-recaptcha, iframe[src*="/recaptcha/api2/anchor"]').count():
-        return 'captcha',None,None
-    if status in (403,429):
-        return 'limited',None,None
-    if status>=400:
-        return 'error',None,None
-    if url.hostname=='consent.google.com' or await page.locator('form[action*="consent.google.com"]').count():
-        return 'consent',None,None
-    links = await page.evaluate("""() => {
-        const roots = document.querySelector('#rso') || document.querySelector('#search') || document.querySelector('#main');
-        if (!roots) return [];
-        return Array.from(roots.querySelectorAll('h3'))
-            .filter(h=>!h.closest('#tads, #bottomads, [data-text-ad], [data-ta-slot]'))
-            .map(h=>h.closest('a[href]')?.href).filter(Boolean);
-    }""")
-    return result_links(links,domain)
-
-async def search(browser, row, opts, proxy):
-    async def restrict(route):
-        req=route.request
-        host=urlsplit(req.url).hostname or ''
-        if ((opts['block_assets'] and req.resource_type in ('image','font','media')) or not req.url.startswith('https://')
-                or not any(host==h or host.endswith('.'+h) for h in ('google.com','gstatic.com','google.com.tr'))):
-            await route.abort()
-        else:
-            await route.continue_()
-    mobile = random.randrange(100)<opts['mobile_ratio']
-    viewport={'width':390,'height':844} if mobile else {'width':1280,'height':800}
-    row['viewport']=viewport
-    context = await browser.new_context(service_workers='block', proxy=proxy,
-            viewport=viewport,
-            is_mobile=mobile,has_touch=mobile)
     try:
-        await context.route('**/*',restrict)
-        page = await context.new_page()
-        response = await page.goto(search_url(row['query'],row['country'],row['lang']),
-                                   wait_until='domcontentloaded',timeout=0)
-        try:
-            await page.wait_for_selector('a h3, #captcha-form, form[action*="consent.google.com"]',state='attached',timeout=3500)
-        except BrowserTimeout:
-            pass
-        return await extract(page,row['domain'],response.status if response else 0)
-    finally:
-        await context.close()
-
-async def run_session(browser,row,opts,proxy):
-    state=row.setdefault('progress',dict(rank=None,url=None,visited=[]))
-    async def run():
-        if not row.get('manual_url'):
-            code,rank,url=await search(browser,row,opts,proxy)
-            state.update(rank=rank,url=url)
-            if code!='ok' or not opts['browse_enabled']:
-                return code
-        return await browse.visit(browser,row,opts,proxy,state,row.get('viewport'))
-    try:
-        code=await asyncio.wait_for(run(),timeout=opts['session_timeout_s'])
-    except (asyncio.TimeoutError,BrowserTimeout):
-        code='site-timeout' if state['rank'] else 'timeout'
+        text = (await page.inner_text("body"))[:1500].lower()
     except Exception:
-        code='site-error' if state['rank'] else 'error'
-    return code,state['rank'],state['url']
+        text = ""
+    if "/sorry/" in url.path or any(s in text for s in CAPTCHA_TEXT):
+        return "captcha", None, None, None
+    if url.hostname == "consent.google.com":
+        return "consent", None, None, None
+
+    anchors = page.locator(SELECTOR)
+    try:
+        await page.wait_for_selector(SELECTOR, state="attached", timeout=8000)
+        total = await anchors.count()
+    except Exception:
+        return "unreadable", None, None, None
+
+    target = behavior.registrable(domain)
+    rank = 0
+    for i in range(min(total, 40)):
+        href = unwrap(await anchors.nth(i).get_attribute("href"))
+        if not href or not href.startswith("http"):
+            continue
+        if "google." in urlsplit(href).netloc:
+            continue
+        rank += 1
+        if behavior.registrable(href) == target:
+            return "ok", rank, href, i
+    return ("not-found" if rank else "unreadable"), None, None, None
+
+
+async def _attempt(browser, row, opts, proxy, prof):
+    fp = prof["fp"] or fingerprint.build(row["country"], opts["mobile_ratio"])
+    state = {"rank": None, "url": None, "visited": []}
+    pid = proxy["id"]
+    ctx = None
+    try:
+        ctx = await browser.new_context(
+            user_agent=fp["ua"], viewport=fp["viewport"], locale=fp["locale"],
+            timezone_id=fp["timezone"], device_scale_factor=fp.get("scale", 1),
+            is_mobile=fp.get("is_mobile", False), has_touch=fp.get("has_touch", False),
+            service_workers="block", proxy=pw_proxy(proxy["url"]),
+            storage_state={"cookies": prof["cookies"], "origins": []} if prof["cookies"] else None,
+        )
+        await ctx.add_init_script(fingerprint.stealth_script(fp))
+        page = await ctx.new_page()
+
+        rank = row.get("manual_rank")
+        if row.get("manual_url"):
+            await page.goto(row["manual_url"], wait_until="domcontentloaded", timeout=60000)
+            state.update(rank=rank, url=row["manual_url"], clicked=True)
+        else:
+            await page.goto(search_url(row["query"], row["country"], row["lang"]),
+                            wait_until="domcontentloaded", timeout=60000)
+            await _consent(page)
+            await asyncio.sleep(random.uniform(0.6, 2.2))
+            code, rank, url, idx = await _classify(page, row["domain"])
+            state.update(rank=rank, url=url)
+            if code != "ok":
+                return code, rank, url, 0, pid
+            with tx() as c:
+                proxy_pool.mark_ok(c, pid)
+            try:
+                anchor = page.locator(SELECTOR).nth(idx)
+                await anchor.scroll_into_view_if_needed()
+                await asyncio.sleep(random.uniform(0.4, 1.4))
+                await anchor.click(timeout=12000)
+                await page.wait_for_load_state("domcontentloaded", timeout=45000)
+                state.update(clicked=True, url=page.url)
+            except Exception:
+                try:
+                    await page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                    state.update(clicked=True, url=page.url)
+                except Exception:
+                    return "site-error", rank, url, 0, pid
+
+        await asyncio.sleep(random.uniform(1.0, 3.0))
+        code = await browse.visit(ctx, row, opts, state, rank or 5)
+        pages = max(1, len(state["visited"]))
+        with tx() as c:
+            profiles.save(c, prof["id"], await ctx.storage_state(), prof.get("visits", 0) + 1)
+        return code, rank, state["url"], pages, pid
+    except BrowserTimeout:
+        return "timeout", state["rank"], state["url"], 0, pid
+    except Exception as exc:
+        log("warn", f"oturum istisnası: {type(exc).__name__}", "arama")
+        return "error", state["rank"], state["url"], 0, pid
+    finally:
+        if ctx:
+            try:
+                await ctx.close()
+            except Exception:
+                pass
+
+
+async def run_session(browser, row, opts):
+    used = set()
+    last = ("no-proxy", None, None, 0, 0)
+    with tx() as c:
+        prof = profiles.acquire(c, row["site_id"], row["country"], opts["mobile_ratio"])
+
+    for attempt in range(3):
+        with tx() as c:
+            proxy = proxy_pool.pick(c, row["country"], used)
+        if not proxy:
+            return last if attempt else ("no-proxy", None, None, 0, 0)
+        used.add(proxy["id"])
+        code, rank, url, pages, pid = await _attempt(browser, row, opts, proxy, prof)
+        last = (code, rank, url, pages, pid)
+        if code in ("ok", "visited", "end-links", "not-found"):
+            return last
+        if code in ("captcha", "limited"):
+            with tx() as c:
+                proxy_pool.mark_fail(c, pid, 25)
+            await asyncio.sleep(random.uniform(2, 5))
+            continue
+        return last
+    return last
