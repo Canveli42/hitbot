@@ -14,8 +14,16 @@ def pause(rank):
 def bounce_chance(rank):
     return {1: 0.2, 2: 0.28, 3: 0.33, 4: 0.38}.get(rank, 0.45)
 
-def registrable(url):
-    host = urlsplit(url).netloc.lower().split(":")[0]
+def registrable(value):
+    """Çıplak alan adı, tam adres ve host:port biçimlerini kabul eder."""
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    host = urlsplit(raw).netloc.lower() if "//" in raw else raw.lower()
+    host = host.split("/")[0].split("?")[0].split("#")[0].split("@")[-1]
+    host = host.split(":")[0].strip(".")
+    if host.startswith("www."):
+        host = host[4:]
     parts = [p for p in host.split(".") if p]
     return ".".join(parts[-2:]) if len(parts) >= 2 else host
 
@@ -44,9 +52,10 @@ async def internal_links(page, domain, limit=20):
         hrefs = await page.eval_on_selector_all("a[href]", "e=>e.map(x=>x.href)")
     except Exception:
         return []
+    target = registrable(domain)
     out, seen = [], set()
     for h in hrefs:
-        if not h.startswith("http") or registrable(h) != registrable(domain):
+        if not h.startswith("http") or registrable(h) != target:
             continue
         if any(x in h for x in ("#", "?", ".jpg", ".png", ".pdf", ".zip", ".svg")):
             continue
