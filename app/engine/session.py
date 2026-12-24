@@ -1,10 +1,12 @@
-"""Tek oturum: proxy seç, profil yükle, ısın, ara, tıkla, gez."""
+"""Tek oturum: proxy seç, profil yükle, ara (HTTP), sonra tarayıcıda gez."""
 import asyncio
 import random
 import re
-import time
 from urllib.parse import urlsplit, urljoin, unquote, urlencode, parse_qs
+
+import httpx
 from playwright.async_api import TimeoutError as BrowserTimeout
+
 from ..db import log, tx
 from . import behavior, browse, fingerprint, profiles, proxy_pool
 
@@ -20,7 +22,8 @@ STATUS = {
 CAPTCHA_TEXT = ("unusual traffic", "olağan dışı trafik", "olağandışı trafik",
                 "robot olmadığınızı doğrulayın")
 PAGES = (0, 10, 20)
-WAIT = 20.0
+RANK_URL = re.compile(r'/url\?q=(https?://[^&"\'<>]+)')
+RANK_HREF = re.compile(r'href="(https?://[^"]+)"')
 
 def normalize_url(raw):
     raw = (raw or "").strip()
@@ -37,28 +40,11 @@ def normalize_url(raw):
         raise ValueError("domain")
     return host
 
-def search_url(query, country="tr", lang="tr", start=0, num=30):
-    params = {"q": query, "hl": lang, "gl": country, "num": num}
+def search_url(query, country="tr", lang="tr", start=0):
+    params = {"q": query, "hl": lang, "gl": country, "num": 30}
     if start:
         params["start"] = start
     return "https://www.google.com/search?" + urlencode(params)
-
-def absolute(raw):
-    if not raw:
-        return None
-    raw = raw.strip()
-    if not raw or raw.startswith("#") or raw.startswith("javascript"):
-        return None
-    return urljoin("https://www.google.com/", raw)
-
-def unwrap(href):
-    if not href:
-        return None
-    u = urlsplit(href)
-    if "google" in u.netloc and u.path == "/url":
-        q = parse_qs(u.query)
-        return (q.get("q") or q.get("url") or [""])[0] or None
-    return href
 
 def pw_proxy(url):
     u = urlsplit(url)
@@ -70,84 +56,78 @@ def pw_proxy(url):
         p["password"] = unquote(u.password or "")
     return p
 
-async def _consent(page):
-    for sel in ("button#L2AGLb", 'button:has-text("Tümünü kabul et")',
-                'button:has-text("Accept all")', 'button:has-text("Kabul et")'):
-        try:
-            b = page.locator(sel).first
-            if await b.count() and await b.is_visible():
-                await b.click(timeout=3000)
-                await page.wait_for_load_state("domcontentloaded")
-                return
-        except Exception:
-            continue
-
-async def _scan(page):
-    try:
-        hrefs = await page.eval_on_selector_all("a[href]", "e=>e.map(x=>x.getAttribute('href'))")
-    except Exception:
-        return []
-    seen, out = set(), []
-    for i, raw in enumerate(hrefs):
-        href = unwrap(absolute(raw))
-        if not href or not href.startswith("http"):
-            continue
-        if "google" in urlsplit(href).netloc.lower():
-            continue
-        reg = behavior.registrable(href)
-        if not reg or reg in seen:
-            continue
-        seen.add(reg)
-        out.append((len(out) + 1, href, i, reg))
-    return out
-
-async def _collect(page):
-    deadline = time.monotonic() + WAIT
-    hits = []
-    while time.monotonic() < deadline:
-        hits = await _scan(page)
-        if len(hits) >= 3:
-            return hits
-        try:
-            await page.mouse.wheel(0, 500)
-        except Exception:
-            pass
-        await asyncio.sleep(0.8)
-    return hits
-
-async def _find(page, row):
-    target = behavior.registrable(row["domain"])
-    empty = 0
-    for start in PAGES:
-        try:
-            await page.goto(search_url(row["query"], row["country"], row["lang"], start),
-                            wait_until="load", timeout=60000)
-        except Exception:
-            return "error", None, None, None
-        try:
-            text = (await page.inner_text("body"))[:1500].lower()
-        except Exception:
-            text = ""
-        if "/sorry/" in page.url or any(s in text for s in CAPTCHA_TEXT):
-            return "captcha", None, None, None
-
-        hits = await _collect(page)
-        if not hits:
-            empty += 1
-            try:
-                anchors = await page.locator("a").count()
-                size = len(await page.content())
-            except Exception:
-                anchors, size = -1, -1
-            log("warn", f"sayfa boş · a={anchors} html={size} · {text[:90]}", "arama")
-            continue
-
-        log("info", f"sayfa {start}: {len(hits)} bağlantı", "arama")
-        for rank, href, idx, reg in hits:
+def _ranks(html, domain):
+    target = behavior.registrable(domain)
+    seen, rank = set(), 0
+    for pattern in (RANK_URL, RANK_HREF):
+        for raw in pattern.findall(html):
+            href = unquote(raw)
+            host = urlsplit(href).netloc.lower()
+            if not host or "google" in host:
+                continue
+            reg = behavior.registrable(href)
+            if not reg or reg in seen:
+                continue
+            seen.add(reg)
+            rank += 1
             if reg == target:
-                return "ok", start + rank, href, idx
+                return rank, href
+        if seen:
+            break
+    return (None, None) if not seen else (None, None)
 
-    return ("unreadable" if empty == len(PAGES) else "not-found"), None, None, None
+async def _serp(proxy_url, fp, row, start):
+    headers = {
+        "User-Agent": fp["ua"],
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": f"{fp['locale']},en;q=0.8",
+    }
+    try:
+        async with httpx.AsyncClient(proxy=proxy_url, headers=headers, timeout=35,
+                                     follow_redirects=True, trust_env=False) as client:
+            r = await client.get(search_url(row["query"], row["country"], row["lang"], start))
+    except Exception as exc:
+        return "error", None, None, type(exc).__name__
+
+    url = str(r.url)
+    html = r.text or ""
+    low = html[:4000].lower()
+
+    if "/sorry/" in url or any(s in low for s in CAPTCHA_TEXT):
+        return "captcha", None, None, "captcha"
+    if "consent.google" in url:
+        return "consent", None, None, "consent"
+    if r.status_code == 429:
+        return "limited", None, None, "429"
+    if r.status_code != 200:
+        return "error", None, None, str(r.status_code)
+
+    for pattern in (RANK_URL, RANK_HREF):
+        if pattern.findall(html):
+            break
+    else:
+        return "unreadable", None, None, f"html={len(html)}"
+
+    total = len(set(RANK_URL.findall(html) + RANK_HREF.findall(html)))
+    rank, href = _ranks(html, row["domain"])
+    if href:
+        return "ok", start + rank, href, f"hits={total}"
+    return "not-found", None, None, f"hits={total}"
+
+async def _find(proxy_url, fp, row):
+    empty = 0
+    last = "unreadable"
+    for start in PAGES:
+        code, rank, href, note = await _serp(proxy_url, fp, row, start)
+        log("info" if code == "ok" else "warn", f"arama {start} · {code} · {note}", "arama")
+        if code == "ok":
+            return code, rank, href
+        if code in ("captcha", "limited", "consent", "error"):
+            return code, None, None
+        if code == "unreadable":
+            empty += 1
+        last = code
+    return ("unreadable" if empty == len(PAGES) else last), None, None
 
 async def _attempt(browser, row, opts, proxy, prof):
     fp = prof["fp"] or fingerprint.build(row["country"], opts["mobile_ratio"])
@@ -155,49 +135,33 @@ async def _attempt(browser, row, opts, proxy, prof):
     pid = proxy["id"]
     ctx = None
     try:
+        rank = row.get("manual_rank")
+        if row.get("manual_url"):
+            code, url = "ok", row["manual_url"]
+        else:
+            code, rank, url = await _find(proxy["url"], fp, row)
+        state.update(rank=rank, url=url)
+        if code != "ok":
+            return code, rank, url, 0, pid
+
+        with tx() as c:
+            proxy_pool.mark_ok(c, pid)
+
         ctx = await browser.new_context(
             user_agent=fp["ua"], viewport=fp["viewport"], locale=fp["locale"],
             timezone_id=fp["timezone"], device_scale_factor=fp.get("scale", 1),
             is_mobile=fp.get("is_mobile", False), has_touch=fp.get("has_touch", False),
             proxy=pw_proxy(proxy["url"]),
-            extra_http_headers={
-                "Accept-Language": f"{fp['locale']},en;q=0.8",
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            },
+            extra_http_headers={"Accept-Language": f"{fp['locale']},en;q=0.8"},
             storage_state={"cookies": prof["cookies"], "origins": []} if prof["cookies"] else None)
         await ctx.add_init_script(fingerprint.stealth_script(fp))
         page = await ctx.new_page()
 
-        rank = row.get("manual_rank")
-        if row.get("manual_url"):
-            await page.goto(row["manual_url"], wait_until="domcontentloaded", timeout=60000)
-            state.update(rank=rank, url=row["manual_url"], clicked=True)
-        else:
-            await page.goto("https://www.google.com/", wait_until="load", timeout=45000)
-            await _consent(page)
-            await asyncio.sleep(random.uniform(1.5, 3.0))
-
-            code, rank, url, idx = await _find(page, row)
-            state.update(rank=rank, url=url)
-            if code != "ok":
-                return code, rank, url, 0, pid
-            with tx() as c:
-                proxy_pool.mark_ok(c, pid)
-            try:
-                anchor = page.locator("a[href]").nth(idx)
-                await anchor.scroll_into_view_if_needed()
-                await asyncio.sleep(random.uniform(0.4, 1.4))
-                await anchor.click(timeout=12000)
-                await page.wait_for_load_state("domcontentloaded", timeout=45000)
-                state.update(clicked=True, url=page.url)
-            except Exception:
-                try:
-                    await page.goto(url, wait_until="domcontentloaded", timeout=45000)
-                    state.update(clicked=True, url=page.url)
-                except Exception:
-                    return "site-error", rank, url, 0, pid
-
+        await page.goto(url, wait_until="domcontentloaded", timeout=60000,
+                        referer=search_url(row["query"], row["country"], row["lang"]))
+        state.update(clicked=True, url=page.url)
         await asyncio.sleep(random.uniform(1.0, 3.0))
+
         code = await browse.visit(ctx, row, opts, state, rank or 5)
         pages = max(1, len(state["visited"]))
         with tx() as c:
