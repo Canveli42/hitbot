@@ -19,7 +19,6 @@ STATUS = {
 CAPTCHA_TEXT = ("unusual traffic", "olağan dışı trafik", "olağandışı trafik",
                 "robot olmadığınızı doğrulayın")
 EMPTY_TEXT = ("sonuç bulunamadı", "did not match any documents", "hiçbir belge")
-SELECTOR = "a:has(h3)"
 RETRY = ("captcha", "limited", "unreadable", "consent", "timeout")
 SCAN = 35
 
@@ -84,27 +83,42 @@ async def _classify(page, domain):
     if url.hostname == "consent.google.com":
         return "consent", None, None, None
 
-    anchors = page.locator(SELECTOR)
     try:
-        await page.wait_for_selector(SELECTOR, state="attached", timeout=15000)
+        await page.wait_for_selector("a[href]", state="attached", timeout=12000)
     except Exception:
+        log("warn", f"bağlantı yok · {page.url[:90]} · {text[:110]}", "arama")
         return ("not-found" if any(s in text for s in EMPTY_TEXT) else "unreadable",
                 None, None, None)
 
-    await page.wait_for_timeout(800)
-    total = await anchors.count()
+    await page.wait_for_timeout(700)
+    try:
+        hrefs = await page.eval_on_selector_all("a[href]", "e=>e.map(x=>x.getAttribute('href'))")
+    except Exception:
+        return "unreadable", None, None, None
+
     target = behavior.registrable(domain)
+    seen = set()
     rank = 0
-    for i in range(min(total, SCAN)):
-        href = unwrap(await anchors.nth(i).get_attribute("href"))
+    for i, raw in enumerate(hrefs):
+        href = unwrap(raw)
         if not href or not href.startswith("http"):
             continue
         if "google" in urlsplit(href).netloc.lower():
             continue
+        reg = behavior.registrable(href)
+        if not reg or reg in seen:
+            continue
+        seen.add(reg)
         rank += 1
-        if behavior.registrable(href) == target:
+        if reg == target:
             return "ok", rank, href, i
-    return ("not-found" if rank else "unreadable"), None, None, None
+        if rank >= SCAN:
+            break
+
+    if rank:
+        return "not-found", None, None, None
+    log("warn", f"sonuç ayrıştırılamadı · {page.url[:90]} · {text[:110]}", "arama")
+    return ("not-found" if any(s in text for s in EMPTY_TEXT) else "unreadable", None, None, None)
 
 async def _attempt(browser, row, opts, proxy, prof):
     fp = prof["fp"] or fingerprint.build(row["country"], opts["mobile_ratio"])
@@ -136,7 +150,7 @@ async def _attempt(browser, row, opts, proxy, prof):
 
             await page.goto(search_url(row["query"], row["country"], row["lang"]),
                             wait_until="domcontentloaded", timeout=60000)
-            await asyncio.sleep(random.uniform(0.8, 2.5))
+            await asyncio.sleep(random.uniform(1.0, 2.5))
             code, rank, url, idx = await _classify(page, row["domain"])
             state.update(rank=rank, url=url)
             if code != "ok":
@@ -144,7 +158,7 @@ async def _attempt(browser, row, opts, proxy, prof):
             with tx() as c:
                 proxy_pool.mark_ok(c, pid)
             try:
-                anchor = page.locator(SELECTOR).nth(idx)
+                anchor = page.locator("a[href]").nth(idx)
                 await anchor.scroll_into_view_if_needed()
                 await asyncio.sleep(random.uniform(0.4, 1.4))
                 await anchor.click(timeout=12000)
