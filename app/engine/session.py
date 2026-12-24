@@ -2,14 +2,13 @@
 import asyncio
 import random
 import re
-import time
 from urllib.parse import urlsplit, urljoin, unquote, urlencode, parse_qs
 from playwright.async_api import TimeoutError as BrowserTimeout
 from ..db import log, tx
 from . import behavior, browse, fingerprint, profiles, proxy_pool
 
 STATUS = {
-    "ok": "Bulundu", "not-found": "İlk sayfada yok", "captcha": "Doğrulama",
+    "ok": "Bulundu", "not-found": "İlk sayfalarda yok", "captcha": "Doğrulama",
     "consent": "Onay ekranı", "timeout": "Süre doldu", "unreadable": "Okunamadı",
     "limited": "Sınırlama", "error": "Bağlantı hatası", "visited": "Gezindi",
     "end-links": "Yeni bağlantı yok", "site-captcha": "Site doğrulama",
@@ -19,9 +18,7 @@ STATUS = {
 }
 CAPTCHA_TEXT = ("unusual traffic", "olağan dışı trafik", "olağandışı trafik",
                 "robot olmadığınızı doğrulayın")
-EMPTY_TEXT = ("sonuç bulunamadı", "did not match any documents", "hiçbir belge")
-SCAN = 35
-WAIT = 18.0
+PAGES = (0, 10, 20)
 
 def normalize_url(raw):
     raw = (raw or "").strip()
@@ -38,9 +35,11 @@ def normalize_url(raw):
         raise ValueError("domain")
     return host
 
-def search_url(query, country="tr", lang="tr"):
-    return "https://www.google.com/search?" + urlencode(
-        {"q": query, "hl": lang, "gl": country, "num": 30, "pws": 0})
+def search_url(query, country="tr", lang="tr", start=0):
+    params = {"q": query, "hl": lang, "gl": country}
+    if start:
+        params["start"] = start
+    return "https://www.google.com/search?" + urlencode(params) + "&gbv=1"
 
 def absolute(raw):
     if not raw:
@@ -71,7 +70,8 @@ def pw_proxy(url):
 
 async def _consent(page):
     for sel in ("button#L2AGLb", 'button:has-text("Tümünü kabul et")',
-                'button:has-text("Accept all")', 'button:has-text("Kabul et")'):
+                'button:has-text("Accept all")', 'button:has-text("Kabul et")',
+                'input[type="submit"][value*="Kabul"]'):
         try:
             b = page.locator(sel).first
             if await b.count() and await b.is_visible():
@@ -82,7 +82,6 @@ async def _consent(page):
             continue
 
 async def _scan(page):
-    """Sayfadaki sonuç bağlantılarını (sıra, adres, indeks, alan adı) döner."""
     try:
         hrefs = await page.eval_on_selector_all("a[href]", "e=>e.map(x=>x.getAttribute('href'))")
     except Exception:
@@ -99,47 +98,30 @@ async def _scan(page):
             continue
         seen.add(reg)
         out.append((len(out) + 1, href, i, reg))
-        if len(out) >= SCAN:
-            break
     return out
 
-async def _classify(page, domain):
-    url = urlsplit(page.url)
-    try:
-        text = (await page.inner_text("body"))[:2000].lower()
-    except Exception:
-        text = ""
-    if "/sorry/" in url.path or any(s in text for s in CAPTCHA_TEXT):
-        return "captcha", None, None, None
-    if url.hostname == "consent.google.com":
-        return "consent", None, None, None
-
-    try:
-        await page.mouse.wheel(0, 700)
-    except Exception:
-        pass
-
-    target = behavior.registrable(domain)
-    deadline = time.monotonic() + WAIT
-    hits = []
-    while time.monotonic() < deadline:
-        hits = await _scan(page)
-        if hits:
-            break
+async def _find(page, row):
+    target = behavior.registrable(row["domain"])
+    for start in PAGES:
         try:
-            await page.mouse.wheel(0, 400)
+            await page.goto(search_url(row["query"], row["country"], row["lang"], start),
+                            wait_until="domcontentloaded", timeout=60000)
         except Exception:
-            pass
-        await asyncio.sleep(0.8)
-
-    if not hits:
-        log("warn", f"sonuç yok · {page.url[:90]} · {text[:110]}", "arama")
-        return ("not-found" if any(s in text for s in EMPTY_TEXT) else "unreadable",
-                None, None, None)
-
-    for rank, href, idx, reg in hits:
-        if reg == target:
-            return "ok", rank, href, idx
+            return "error", None, None, None
+        await asyncio.sleep(random.uniform(0.5, 1.3))
+        try:
+            text = (await page.inner_text("body"))[:1500].lower()
+        except Exception:
+            text = ""
+        if "/sorry/" in page.url or any(s in text for s in CAPTCHA_TEXT):
+            return "captcha", None, None, None
+        hits = await _scan(page)
+        if not hits:
+            log("warn", f"sayfa boş · {page.url[:90]} · {text[:100]}", "arama")
+            continue
+        for rank, href, idx, reg in hits:
+            if reg == target:
+                return "ok", start + rank, href, idx
     return "not-found", None, None, None
 
 async def _attempt(browser, row, opts, proxy, prof):
@@ -168,12 +150,9 @@ async def _attempt(browser, row, opts, proxy, prof):
         else:
             await page.goto("https://www.google.com/", wait_until="domcontentloaded", timeout=45000)
             await _consent(page)
-            await asyncio.sleep(random.uniform(2.0, 4.0))
+            await asyncio.sleep(random.uniform(1.5, 3.0))
 
-            await page.goto(search_url(row["query"], row["country"], row["lang"]),
-                            wait_until="domcontentloaded", timeout=60000)
-            await asyncio.sleep(random.uniform(1.0, 2.5))
-            code, rank, url, idx = await _classify(page, row["domain"])
+            code, rank, url, idx = await _find(page, row)
             state.update(rank=rank, url=url)
             if code != "ok":
                 return code, rank, url, 0, pid
@@ -214,7 +193,7 @@ async def run_session(browser, row, opts):
     last = ("no-proxy", None, None, 0, 0)
     with tx() as c:
         prof = profiles.acquire(c, row["site_id"], row["country"], opts["mobile_ratio"])
-    for attempt in range(4):
+    for attempt in range(3):
         with tx() as c:
             proxy = proxy_pool.pick(c, row["country"], used)
         if not proxy:
