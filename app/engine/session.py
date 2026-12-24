@@ -197,7 +197,7 @@ async def _attempt(browser, row, opts, proxy, prof):
             user_agent=fp["ua"], viewport=fp["viewport"], locale=fp["locale"],
             timezone_id=fp["timezone"], device_scale_factor=fp.get("scale", 1),
             is_mobile=fp.get("is_mobile", False), has_touch=fp.get("has_touch", False),
-            proxy=pw_proxy(proxy["url"]),
+            ignore_https_errors=True, proxy=pw_proxy(proxy["url"]),
             extra_http_headers={"Accept-Language": f"{fp['locale']},en;q=0.8"},
             storage_state={"cookies": prof["cookies"], "origins": []} if prof["cookies"] else None)
         await ctx.add_init_script(fingerprint.stealth_script(fp))
@@ -216,7 +216,7 @@ async def _attempt(browser, row, opts, proxy, prof):
     except BrowserTimeout:
         return "timeout", state["rank"], state["url"], 0, pid
     except Exception as exc:
-        log("warn", f"oturum istisnası: {type(exc).__name__}", "arama")
+        log("warn", f"oturum hatası · {type(exc).__name__}: {str(exc)[:150]}", "arama")
         return "error", state["rank"], state["url"], 0, pid
     finally:
         if ctx:
