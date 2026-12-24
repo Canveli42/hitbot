@@ -1,11 +1,9 @@
-"""Tek oturum: proxy seç, profil yükle, ara, tıkla, gez."""
+"""Tek oturum: proxy seç, profil yükle, ısın, ara, tıkla, gez."""
 import asyncio
 import random
 import re
 from urllib.parse import urlsplit, unquote, urlencode, parse_qs
-
 from playwright.async_api import TimeoutError as BrowserTimeout
-
 from ..db import log, tx
 from . import behavior, browse, fingerprint, profiles, proxy_pool
 
@@ -16,13 +14,11 @@ STATUS = {
     "end-links": "Yeni bağlantı yok", "site-captcha": "Site doğrulama",
     "site-limited": "Site sınırladı", "site-error": "Sayfa açılamadı",
     "site-timeout": "Gezinme süresi", "stopped": "Yarıda kaldı",
-    "no-proxy": "Proxy yok", "running": "Çalışıyor", "manual": "Elle doğrulandı",
+    "no-proxy": "Proxy yok", "running": "Çalışıyor",
 }
-
 CAPTCHA_TEXT = ("unusual traffic", "olağan dışı trafik", "olağandışı trafik",
                 "robot olmadığınızı doğrulayın")
 SELECTOR = "#rso a:has(h3), #search a:has(h3)"
-
 
 def normalize_url(raw):
     raw = (raw or "").strip()
@@ -39,11 +35,9 @@ def normalize_url(raw):
         raise ValueError("domain")
     return host
 
-
 def search_url(query, country="tr", lang="tr"):
     return "https://www.google.com/search?" + urlencode(
         {"q": query, "hl": lang, "gl": country, "num": 20, "pws": 0})
-
 
 def unwrap(href):
     if not href:
@@ -54,7 +48,6 @@ def unwrap(href):
         return (q.get("q") or q.get("url") or [""])[0] or None
     return href
 
-
 def pw_proxy(url):
     u = urlsplit(url)
     if not u.hostname or not u.port:
@@ -64,7 +57,6 @@ def pw_proxy(url):
         p["username"] = unquote(u.username)
         p["password"] = unquote(u.password or "")
     return p
-
 
 async def _consent(page):
     for sel in ("button#L2AGLb", 'button:has-text("Tümünü kabul et")',
@@ -77,7 +69,6 @@ async def _consent(page):
                 return
         except Exception:
             continue
-
 
 async def _classify(page, domain):
     url = urlsplit(page.url)
@@ -110,7 +101,6 @@ async def _classify(page, domain):
             return "ok", rank, href, i
     return ("not-found" if rank else "unreadable"), None, None, None
 
-
 async def _attempt(browser, row, opts, proxy, prof):
     fp = prof["fp"] or fingerprint.build(row["country"], opts["mobile_ratio"])
     state = {"rank": None, "url": None, "visited": []}
@@ -122,8 +112,11 @@ async def _attempt(browser, row, opts, proxy, prof):
             timezone_id=fp["timezone"], device_scale_factor=fp.get("scale", 1),
             is_mobile=fp.get("is_mobile", False), has_touch=fp.get("has_touch", False),
             service_workers="block", proxy=pw_proxy(proxy["url"]),
-            storage_state={"cookies": prof["cookies"], "origins": []} if prof["cookies"] else None,
-        )
+            extra_http_headers={
+                "Accept-Language": f"{fp['locale']},en;q=0.8",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            },
+            storage_state={"cookies": prof["cookies"], "origins": []} if prof["cookies"] else None)
         await ctx.add_init_script(fingerprint.stealth_script(fp))
         page = await ctx.new_page()
 
@@ -132,9 +125,12 @@ async def _attempt(browser, row, opts, proxy, prof):
             await page.goto(row["manual_url"], wait_until="domcontentloaded", timeout=60000)
             state.update(rank=rank, url=row["manual_url"], clicked=True)
         else:
+            await page.goto("https://www.google.com/", wait_until="domcontentloaded", timeout=45000)
+            await _consent(page)
+            await asyncio.sleep(random.uniform(1.5, 3.5))
+
             await page.goto(search_url(row["query"], row["country"], row["lang"]),
                             wait_until="domcontentloaded", timeout=60000)
-            await _consent(page)
             await asyncio.sleep(random.uniform(0.6, 2.2))
             code, rank, url, idx = await _classify(page, row["domain"])
             state.update(rank=rank, url=url)
@@ -169,18 +165,14 @@ async def _attempt(browser, row, opts, proxy, prof):
         return "error", state["rank"], state["url"], 0, pid
     finally:
         if ctx:
-            try:
-                await ctx.close()
-            except Exception:
-                pass
-
+            try: await ctx.close()
+            except Exception: pass
 
 async def run_session(browser, row, opts):
     used = set()
     last = ("no-proxy", None, None, 0, 0)
     with tx() as c:
         prof = profiles.acquire(c, row["site_id"], row["country"], opts["mobile_ratio"])
-
     for attempt in range(3):
         with tx() as c:
             proxy = proxy_pool.pick(c, row["country"], used)
@@ -194,7 +186,7 @@ async def run_session(browser, row, opts):
         if code in ("captcha", "limited"):
             with tx() as c:
                 proxy_pool.mark_fail(c, pid, 25)
-            await asyncio.sleep(random.uniform(2, 5))
+            await asyncio.sleep(random.uniform(3, 7))
             continue
         return last
     return last
