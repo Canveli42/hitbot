@@ -2,7 +2,7 @@
 import asyncio
 import random
 import re
-from urllib.parse import urlsplit, unquote, urlencode, parse_qs
+from urllib.parse import urlsplit, urljoin, unquote, urlencode, parse_qs
 from playwright.async_api import TimeoutError as BrowserTimeout
 from ..db import log, tx
 from . import behavior, browse, fingerprint, profiles, proxy_pool
@@ -40,6 +40,14 @@ def normalize_url(raw):
 def search_url(query, country="tr", lang="tr"):
     return "https://www.google.com/search?" + urlencode(
         {"q": query, "hl": lang, "gl": country, "num": 30, "pws": 0})
+
+def absolute(raw):
+    if not raw:
+        return None
+    raw = raw.strip()
+    if not raw or raw.startswith("#") or raw.startswith("javascript"):
+        return None
+    return urljoin("https://www.google.com/", raw)
 
 def unwrap(href):
     if not href:
@@ -100,7 +108,7 @@ async def _classify(page, domain):
     seen = set()
     rank = 0
     for i, raw in enumerate(hrefs):
-        href = unwrap(raw)
+        href = unwrap(absolute(raw))
         if not href or not href.startswith("http"):
             continue
         if "google" in urlsplit(href).netloc.lower():
