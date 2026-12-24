@@ -1,4 +1,4 @@
-"""Tek oturum: proxy seç, profil yükle, ara (HTTP), sonra tarayıcıda gez."""
+"""Tek oturum: proxy seç, sıra bul (Serper), tarayıcıda gez."""
 import asyncio
 import random
 import re
@@ -7,6 +7,7 @@ from urllib.parse import urlsplit, unquote, urlencode, parse_qs
 import httpx
 from playwright.async_api import TimeoutError as BrowserTimeout
 
+from ..config import settings as cfg
 from ..db import log, tx
 from . import behavior, browse, fingerprint, profiles, proxy_pool
 
@@ -21,6 +22,7 @@ STATUS = {
 }
 CAPTCHA_TEXT = ("unusual traffic", "olağan dışı trafik", "olağandışı trafik",
                 "robot olmadığınızı doğrulayın")
+SERPER = "https://google.serper.dev/search"
 PAGES = (0, 10, 20)
 RANK_URL = re.compile(r'/url\?q=(https?://[^&"\'<>]+)')
 RANK_HREF = re.compile(r'href="(https?://[^"]+)"')
@@ -50,6 +52,15 @@ def serp_url(query, country="tr", lang="tr", start=0):
         params["start"] = start
     return "https://www.google.com/search?" + urlencode(params) + "&gbv=1"
 
+def clean_link(link):
+    if not link:
+        return ""
+    u = urlsplit(link)
+    if "google" in u.netloc.lower() and "url=" in link:
+        q = parse_qs(u.query)
+        return (q.get("url") or [""])[0] or link
+    return link
+
 def pw_proxy(url):
     u = urlsplit(url)
     if not u.hostname or not u.port:
@@ -59,6 +70,30 @@ def pw_proxy(url):
         p["username"] = unquote(u.username)
         p["password"] = unquote(u.password or "")
     return p
+
+async def _serper(client, row, page):
+    body = {"q": row["query"], "gl": row["country"] or "tr",
+            "hl": row["lang"] or "tr", "num": 10, "page": page}
+    try:
+        r = await client.post(SERPER, json=body, headers={"X-API-KEY": cfg.serper_key})
+    except Exception as exc:
+        return "error", None, None, type(exc).__name__
+    if r.status_code in (401, 403):
+        return "error", None, None, f"anahtar{r.status_code}"
+    if r.status_code == 429:
+        return "limited", None, None, "429"
+    if r.status_code != 200:
+        return "error", None, None, str(r.status_code)
+    try:
+        organic = (r.json() or {}).get("organic") or []
+    except Exception:
+        return "unreadable", None, None, "json"
+    target = behavior.registrable(row["domain"])
+    for i, item in enumerate(organic, 1):
+        link = clean_link(item.get("link") or "")
+        if behavior.registrable(link) == target:
+            return "ok", (page - 1) * 10 + i, link, f"n={len(organic)}"
+    return "not-found", None, None, f"n={len(organic)}"
 
 def _ranks(html, domain):
     target = behavior.registrable(domain)
@@ -80,7 +115,7 @@ def _ranks(html, domain):
             break
     return None, None
 
-async def _serp(proxy_url, fp, row, start):
+async def _google(proxy_url, fp, row, start):
     headers = {
         "User-Agent": fp["ua"],
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -92,11 +127,8 @@ async def _serp(proxy_url, fp, row, start):
             r = await client.get(serp_url(row["query"], row["country"], row["lang"], start))
     except Exception as exc:
         return "error", None, None, type(exc).__name__
-
-    url = str(r.url)
-    html = r.text or ""
+    url, html = str(r.url), (r.text or "")
     low = html[:4000].lower()
-
     if "/sorry/" in url or any(s in low for s in CAPTCHA_TEXT):
         return "captcha", None, None, "captcha"
     if "consent.google" in url:
@@ -105,10 +137,8 @@ async def _serp(proxy_url, fp, row, start):
         return "limited", None, None, "429"
     if r.status_code != 200:
         return "error", None, None, str(r.status_code)
-
     if not (RANK_URL.search(html) or RANK_HREF.search(html)):
         return "unreadable", None, None, f"html={len(html)}"
-
     total = len(set(RANK_URL.findall(html) + RANK_HREF.findall(html)))
     rank, href = _ranks(html, row["domain"])
     if href:
@@ -116,11 +146,26 @@ async def _serp(proxy_url, fp, row, start):
     return "not-found", None, None, f"hits={total}"
 
 async def _find(proxy_url, fp, row):
-    empty = 0
-    last = "unreadable"
+    empty, last = 0, "not-found"
+    if cfg.serper_key:
+        async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
+            for page in (1, 2, 3):
+                code, rank, href, note = await _serper(client, row, page)
+                log("info" if code in ("ok", "not-found") else "warn",
+                    f"serper {page} · {code} · {note}", "arama")
+                if code == "ok":
+                    return code, rank, href
+                if code in ("limited", "error"):
+                    return code, None, None
+                if code == "unreadable":
+                    empty += 1
+                last = code
+        return ("unreadable" if empty == 3 else last), None, None
+
     for start in PAGES:
-        code, rank, href, note = await _serp(proxy_url, fp, row, start)
-        log("info" if code in ("ok", "not-found") else "warn", f"arama {start} · {code} · {note}", "arama")
+        code, rank, href, note = await _google(proxy_url, fp, row, start)
+        log("info" if code in ("ok", "not-found") else "warn",
+            f"arama {start} · {code} · {note}", "arama")
         if code == "ok":
             return code, rank, href
         if code in ("captcha", "limited", "consent", "error"):
