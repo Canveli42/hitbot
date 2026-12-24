@@ -2,6 +2,7 @@
 import asyncio
 import random
 import re
+import time
 from urllib.parse import urlsplit, urljoin, unquote, urlencode, parse_qs
 from playwright.async_api import TimeoutError as BrowserTimeout
 from ..db import log, tx
@@ -19,6 +20,7 @@ STATUS = {
 CAPTCHA_TEXT = ("unusual traffic", "olağan dışı trafik", "olağandışı trafik",
                 "robot olmadığınızı doğrulayın")
 PAGES = (0, 10, 20)
+WAIT = 20.0
 
 def normalize_url(raw):
     raw = (raw or "").strip()
@@ -39,7 +41,7 @@ def search_url(query, country="tr", lang="tr", start=0, num=30):
     params = {"q": query, "hl": lang, "gl": country, "num": num}
     if start:
         params["start"] = start
-    return "https://www.google.com/search?" + urlencode(params) + "&gbv=1"
+    return "https://www.google.com/search?" + urlencode(params)
 
 def absolute(raw):
     if not raw:
@@ -70,8 +72,7 @@ def pw_proxy(url):
 
 async def _consent(page):
     for sel in ("button#L2AGLb", 'button:has-text("Tümünü kabul et")',
-                'button:has-text("Accept all")', 'button:has-text("Kabul et")',
-                'input[type="submit"][value*="Kabul"]'):
+                'button:has-text("Accept all")', 'button:has-text("Kabul et")'):
         try:
             b = page.locator(sel).first
             if await b.count() and await b.is_visible():
@@ -100,30 +101,53 @@ async def _scan(page):
         out.append((len(out) + 1, href, i, reg))
     return out
 
+async def _collect(page):
+    deadline = time.monotonic() + WAIT
+    hits = []
+    while time.monotonic() < deadline:
+        hits = await _scan(page)
+        if len(hits) >= 3:
+            return hits
+        try:
+            await page.mouse.wheel(0, 500)
+        except Exception:
+            pass
+        await asyncio.sleep(0.8)
+    return hits
+
 async def _find(page, row):
     target = behavior.registrable(row["domain"])
+    empty = 0
     for start in PAGES:
         try:
             await page.goto(search_url(row["query"], row["country"], row["lang"], start),
-                            wait_until="domcontentloaded", timeout=60000)
+                            wait_until="load", timeout=60000)
         except Exception:
             return "error", None, None, None
-        await asyncio.sleep(random.uniform(0.5, 1.3))
         try:
             text = (await page.inner_text("body"))[:1500].lower()
         except Exception:
             text = ""
         if "/sorry/" in page.url or any(s in text for s in CAPTCHA_TEXT):
             return "captcha", None, None, None
-        hits = await _scan(page)
-        log("info", f"sayfa {start}: {len(hits)} bağlantı", "arama")
+
+        hits = await _collect(page)
         if not hits:
-            log("warn", f"sayfa boş · {page.url[:90]} · {text[:100]}", "arama")
+            empty += 1
+            try:
+                anchors = await page.locator("a").count()
+                size = len(await page.content())
+            except Exception:
+                anchors, size = -1, -1
+            log("warn", f"sayfa boş · a={anchors} html={size} · {text[:90]}", "arama")
             continue
+
+        log("info", f"sayfa {start}: {len(hits)} bağlantı", "arama")
         for rank, href, idx, reg in hits:
             if reg == target:
                 return "ok", start + rank, href, idx
-    return "not-found", None, None, None
+
+    return ("unreadable" if empty == len(PAGES) else "not-found"), None, None, None
 
 async def _attempt(browser, row, opts, proxy, prof):
     fp = prof["fp"] or fingerprint.build(row["country"], opts["mobile_ratio"])
@@ -149,7 +173,7 @@ async def _attempt(browser, row, opts, proxy, prof):
             await page.goto(row["manual_url"], wait_until="domcontentloaded", timeout=60000)
             state.update(rank=rank, url=row["manual_url"], clicked=True)
         else:
-            await page.goto("https://www.google.com/", wait_until="domcontentloaded", timeout=45000)
+            await page.goto("https://www.google.com/", wait_until="load", timeout=45000)
             await _consent(page)
             await asyncio.sleep(random.uniform(1.5, 3.0))
 
