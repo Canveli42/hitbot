@@ -51,17 +51,14 @@ def claim(opts, count, skip, manual=False):
             return []
         today = planner.now().date().isoformat()
         planner.build(c, today, opts)
-        due = planner.due(c, today, opts)
-        if manual and due <= 0:
-            due = count
-        limit = min(count, due)
+        limit = count if manual else min(count, planner.due(c, today, opts))
         if limit <= 0:
             return []
         clause = " AND p.id NOT IN (" + ",".join("?" * len(skip)) + ")" if skip else ""
         rows = c.execute("SELECT p.id,k.id AS kid,k.query,k.country,k.lang,s.id AS site_id,s.domain"
-                         + planner.ACTIVE + " AND p.sent<MIN(?,p.daily_target)" + clause +
+                         + planner.ACTIVE + " AND p.sent<p.daily_target" + clause +
                          " ORDER BY p.sent,k.priority DESC,k.id LIMIT ?",
-                         (today, limit, *skip, limit)).fetchall()
+                         (today, *skip, limit)).fetchall()
         tasks = []
         for row in rows:
             run_id = c.execute("INSERT INTO runs(plan_id,keyword_id,result) VALUES(?,?,'running')",
@@ -111,10 +108,10 @@ async def batch(opts, manual=False, matched=None):
                     if not rows:
                         break
                     done = await asyncio.gather(*(process(browser, r, opts) for r in rows))
-                    if any(d in ("captcha", "limited") for d in done):
-                        break
                     skipped.extend(r["id"] for r in rows)
                     todo -= len(rows)
+                    if any(d in ("captcha", "limited") for d in done):
+                        break
                     if todo > 0:
                         await asyncio.sleep(4)
             finally:
@@ -133,6 +130,12 @@ def start(manual=True):
         opts = planner.read(c)
         if not manual and not opts["engine_enabled"]:
             return "off"
+        today = planner.now().date().isoformat()
+        planner.build(c, today, opts)
+        free = c.execute("SELECT 1" + planner.ACTIVE + " AND p.sent<p.daily_target LIMIT 1",
+                         (today,)).fetchone()
+        if not free:
+            return "empty"
     _worker = asyncio.create_task(batch(opts, manual))
     return "started"
 
