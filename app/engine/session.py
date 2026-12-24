@@ -40,6 +40,10 @@ def normalize_url(raw):
         raise ValueError("domain")
     return host
 
+def search_url(query, country="tr", lang="tr"):
+    return "https://www.google.com/search?" + urlencode(
+        {"q": query, "hl": lang, "gl": country})
+
 def serp_url(query, country="tr", lang="tr", start=0):
     params = {"q": query, "hl": lang, "gl": country, "num": 30}
     if start:
@@ -155,7 +159,7 @@ async def _attempt(browser, row, opts, proxy, prof):
         page = await ctx.new_page()
 
         await page.goto(url, wait_until="domcontentloaded", timeout=60000,
-                        referer=serp_url(row["query"], row["country"], row["lang"]))
+                        referer=search_url(row["query"], row["country"], row["lang"]))
         state.update(clicked=True, url=page.url)
         await asyncio.sleep(random.uniform(1.0, 3.0))
 
