@@ -10,6 +10,7 @@ NUMBERS = {
     "session_timeout_s": (300, 30, None), "manual_limit": (3, 1, None),
     "mobile_ratio": (45, 0, 100), "browse_pages": (3, 1, 8),
     "weekend_factor": (85, 30, 150), "throttle": (0, 0, 2), "proxy_id": (0, 0, None),
+    "login_hours": (24, 1, 720),
 }
 DEFAULTS = {k: v[0] for k, v in NUMBERS.items()} | {"country": "tr", "lang": "tr", "curve": "consumer"}
 
