@@ -30,8 +30,8 @@
 
 <div class="card"><h2>Arama</h2>
 <div class="fields">
-  <label>Ülke<input name="country" maxlength="2" value="{{ vals.country }}"></label>
-  <label>Dil<input name="lang" maxlength="2" value="{{ vals.lang }}"></label>
+  <label>Ülke<input name="country" maxlength="2" pattern="[a-z]{2}" title="İki harfli ülke kodu" value="{{ vals.country }}"></label>
+  <label>Dil<input name="lang" maxlength="2" pattern="[a-z]{2}" title="İki harfli dil kodu" value="{{ vals.lang }}"></label>
 </div></div>
 
 <div class="row"><button>Kaydet</button></div>
