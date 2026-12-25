@@ -1,10 +1,9 @@
 """Tek tarayıcı, sınırlı eşzamanlılık, dalgalı dağıtım."""
 import asyncio
 import time
-from urllib.parse import urlsplit, unquote
 from playwright.async_api import async_playwright
 from ..db import tx, get_db, log
-from . import planner, session
+from . import planner, session, proxy_pool
 
 _worker = None
 GOOD = ("ok", "not-found", "end-links", "visited")
@@ -26,13 +25,9 @@ def route(c, opts):
     row = c.execute("SELECT url FROM proxies WHERE id=? AND active=1 AND health='ok'", (pid,)).fetchone()
     if not row:
         raise ValueError("proxy")
-    u = urlsplit(row["url"])
-    if not u.hostname or not u.port:
+    p = proxy_pool.pw_proxy(row["url"])
+    if not p:
         raise ValueError("proxy")
-    p = {"server": f"{u.scheme}://{u.hostname}:{u.port}"}
-    if u.username:
-        p["username"] = unquote(u.username)
-        p["password"] = unquote(u.password or "")
     return p
 
 
@@ -103,8 +98,8 @@ async def batch(opts, manual=False, matched=None):
     try:
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(
-                headless=False, timeout=45000,
-                args=["--headless=new", "--disable-blink-features=AutomationControlled",
+                headless=True, timeout=45000,
+                args=["--disable-blink-features=AutomationControlled",
                       "--no-sandbox", "--disable-dev-shm-usage", "--disable-quic"])
             try:
                 if matched:
