@@ -47,7 +47,7 @@ app.include_router(settings_router.router)
 async def guard(request: Request, call_next):
     if request.method == "POST":
         origin = request.headers.get("origin")
-        if (request.headers.get("sec-fetch-site") in ("cross-site", "same-site")
+        if (request.headers.get("sec-fetch-site") == "cross-site"
                 or (origin and origin not in settings.allowed_origins)):
             if request.url.path == "/login":
                 record("auth", "Giriş reddedildi · İstek kaynağı uygun değil", request=request, status=403)
@@ -78,7 +78,7 @@ def login_submit(request: Request, username: str = Form(""), password: str = For
         return templates.TemplateResponse("login.html",
             {"request": request, "error": "Kullanıcı adı veya şifre hatalı."}, status_code=401)
     with get_db() as c:
-        ttl = planner.read(c)["login_hours"]
+        ttl = planner.read(c).get("login_hours", 24)
     t = create_auth_session(client_ip(request), request.headers.get("user-agent", ""), ttl)
     resp = RedirectResponse("/panel", status_code=303)
     resp.set_cookie(COOKIE_NAME, t, httponly=True, samesite="lax",
