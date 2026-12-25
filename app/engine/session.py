@@ -27,6 +27,7 @@ PAGES = (0, 10, 20)
 RANK_URL = re.compile(r'/url\?q=(https?://[^&"\'<>]+)')
 RANK_HREF = re.compile(r'href="(https?://[^"]+)"')
 
+
 def normalize_url(raw):
     raw = (raw or "").strip()
     if not raw or any(c.isspace() or ord(c) < 32 or c == "\\" for c in raw):
@@ -42,15 +43,18 @@ def normalize_url(raw):
         raise ValueError("domain")
     return host
 
+
 def search_url(query, country="tr", lang="tr"):
     return "https://www.google.com/search?" + urlencode(
         {"q": query, "hl": lang, "gl": country})
+
 
 def serp_url(query, country="tr", lang="tr", start=0):
     params = {"q": query, "hl": lang, "gl": country, "num": 30}
     if start:
         params["start"] = start
     return "https://www.google.com/search?" + urlencode(params) + "&gbv=1"
+
 
 def clean_link(link):
     if not link:
@@ -61,15 +65,6 @@ def clean_link(link):
         return (q.get("url") or [""])[0] or link
     return link
 
-def pw_proxy(url):
-    u = urlsplit(url)
-    if not u.hostname or not u.port:
-        return None
-    p = {"server": f"{u.scheme}://{u.hostname}:{u.port}"}
-    if u.username:
-        p["username"] = unquote(u.username)
-        p["password"] = unquote(u.password or "")
-    return p
 
 async def _serper(client, row, page):
     body = {"q": row["query"], "gl": row["country"] or "tr",
@@ -95,6 +90,7 @@ async def _serper(client, row, page):
             return "ok", (page - 1) * 10 + i, link, f"n={len(organic)}"
     return "not-found", None, None, f"n={len(organic)}"
 
+
 def _ranks(html, domain):
     target = behavior.registrable(domain)
     seen, rank = set(), 0
@@ -114,6 +110,7 @@ def _ranks(html, domain):
         if seen:
             break
     return None, None
+
 
 async def _google(proxy_url, fp, row, start):
     headers = {
@@ -145,6 +142,7 @@ async def _google(proxy_url, fp, row, start):
         return "ok", start + rank, href, f"hits={total}"
     return "not-found", None, None, f"hits={total}"
 
+
 async def _find(proxy_url, fp, row):
     empty, last = 0, "not-found"
     if cfg.serper_key:
@@ -175,6 +173,7 @@ async def _find(proxy_url, fp, row):
         last = code
     return ("unreadable" if empty == len(PAGES) else last), None, None
 
+
 async def _attempt(browser, row, opts, proxy, prof):
     fp = prof["fp"] or fingerprint.build(row["country"], opts["mobile_ratio"])
     state = {"rank": None, "url": None, "visited": []}
@@ -197,7 +196,7 @@ async def _attempt(browser, row, opts, proxy, prof):
             user_agent=fp["ua"], viewport=fp["viewport"], locale=fp["locale"],
             timezone_id=fp["timezone"], device_scale_factor=fp.get("scale", 1),
             is_mobile=fp.get("is_mobile", False), has_touch=fp.get("has_touch", False),
-            ignore_https_errors=True, proxy=pw_proxy(proxy["url"]),
+            ignore_https_errors=False, proxy=proxy_pool.pw_proxy(proxy["url"]),
             extra_http_headers={"Accept-Language": f"{fp['locale']},en;q=0.8"},
             storage_state={"cookies": prof["cookies"], "origins": []} if prof["cookies"] else None)
         await ctx.add_init_script(fingerprint.stealth_script(fp))
@@ -216,12 +215,13 @@ async def _attempt(browser, row, opts, proxy, prof):
     except BrowserTimeout:
         return "timeout", state["rank"], state["url"], 0, pid
     except Exception as exc:
-        log("warn", f"oturum hatası · {type(exc).__name__}: {str(exc)[:150]}", "arama")
+        log("warn", f"oturum hatası · {type(exc).__name__}: {str(exc)[:200]}", "arama")
         return "error", state["rank"], state["url"], 0, pid
     finally:
         if ctx:
             try: await ctx.close()
             except Exception: pass
+
 
 async def run_session(browser, row, opts):
     used = set()
