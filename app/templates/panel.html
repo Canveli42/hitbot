@@ -6,7 +6,7 @@
     <form method="post" action="/engine/toggle">
       <button class="{{ 'danger' if stats.enabled else '' }}">{{ "Motoru durdur" if stats.enabled else "Motoru başlat" }}</button>
     </form>
-    <form method="post" action="/engine/run"><button class="secondary">Şimdi 3 oturum</button></form>
+    <form method="post" action="/engine/run"><button class="secondary">Şimdi {{ stats.manual_limit }} oturum</button></form>
   </div>
 </div>
 
