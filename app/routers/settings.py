@@ -1,4 +1,5 @@
 from pathlib import Path
+from re import fullmatch
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -39,6 +40,8 @@ async def save(request: Request):
             if not val:
                 raise ValueError()
             vals[key] = val
+        if not all(fullmatch("[a-z]{2}", vals[k]) for k in ("country", "lang")):
+            raise ValueError()
         if vals["curve"] not in planner.CURVES:
             raise ValueError()
     except (ValueError, KeyError):
